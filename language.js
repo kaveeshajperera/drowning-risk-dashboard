@@ -137,7 +137,9 @@ tankTip|Watch for sudden drops and submerged objects. Wear a fitted life jacket 
 nearby|Nearby roads & landmarks|අසල මාර්ග හා මංසලකුණු|அருகிலுள்ள சாலைகளும் அடையாளங்களும்
 landNote|Zoom to street level to load named roads, bridges, waterways, restaurants and attractions from OpenStreetMap.|OpenStreetMap වෙතින් මාර්ග, පාලම්, ජල මාර්ග, ආපනශාලා හා ආකර්ෂණීය ස්ථාන බැලීමට විශාල කරන්න.|OpenStreetMap சாலைகள், பாலங்கள், நீர்வழிகள், உணவகங்கள், சுற்றுலா இடங்களைக் காண பெரிதாக்கவும்.
 landmark|Reference landmark only|මංසලකුණක් පමණි|குறிப்புக்கான அடையாளம் மட்டும்
-landFail|No landmarks available here. Try Roads.|මෙහි මංසලකුණු නැත. මාර්ග දර්ශනය බලන්න.|அடையாளங்கள் கிடைக்கவில்லை. சாலைகளைப் பார்க்கவும்.
+landFail|Landmarks unavailable. Showing the road map.|මංසලකුණු ලබාගත නොහැක. මාර්ග සිතියම පෙන්වයි.|அடையாளங்கள் கிடைக்கவில்லை. சாலை வரைபடம் காட்டப்படுகிறது.
+landWait|Looking for nearby landmarks…|අසල මංසලකුණු සොයමින්…|அருகிலுள்ள அடையாளங்கள் தேடப்படுகின்றன…
+landArea|View area in Google Maps|Google Maps හි ප්‍රදේශය බලන්න|Google Maps இல் பகுதியைக் காண்க
 zoom|Zoom in|විශාල කරන්න|பெரிதாக்கு
 zoomOut|Zoom out|කුඩා කරන්න|சிறிதாக்கு
 reportInfo|Choose the water body itself. Leave out personal details. The Google Form opens for review and submission. Reports require approval.|ජල මූලාශ්‍රයම තෝරන්න. පුද්ගලික තොරතුරු ඇතුළත් නොකරන්න. පරීක්ෂා කර ඉදිරිපත් කිරීමට Google පෝරමය විවෘත වේ. පළ කිරීමට අනුමැතිය අවශ්‍යයි.|நீர்நிலையைத் தெரிவுசெய்க. தனிப்பட்ட விவரங்களைத் தவிர்க்கவும். சரிபார்த்துச் சமர்ப்பிக்க Google படிவம் திறக்கும். வெளியிட ஒப்புதல் தேவை.

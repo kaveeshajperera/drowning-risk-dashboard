@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="robots" content="noindex,nofollow">
+  <title>Dashboard viewport checks</title>
+  <style>
+    body{margin:12px;display:flex;gap:20px;background:#e9eef5;color:#183568;font:15px/1.5 system-ui}
+    aside{width:230px;flex:none}
+    button{display:block;margin:10px 0;background:white;color:inherit;border:1px solid #bac7d6;border-radius:8px;padding:10px 14px;cursor:pointer}
+    button[aria-pressed="true"]{background:#223f8b;color:white}
+    iframe{border:1px solid #899ab9;background:white}
+    output{display:block;font-weight:bold}
+  </style>
+</head>
+<body>
+  <aside>
+    <h2>Dashboard layout tests</h2>
+    <p>Check search, filters, drawer scrolling, language selection and the safety footer at each size.</p>
+    <button aria-pressed="true">390 × 844</button>
+    <button>320 × 568</button>
+    <button>768 × 820</button>
+    <button>844 × 390</button>
+    <button>1024 × 768</button>
+    <output aria-live="polite"></output>
+  </aside>
+  <main>
+    <iframe src="../" width="390" height="844" title="Dashboard preview" allow="geolocation 'none'"></iframe>
+  </main>
+  <script>
+    const frame=document.querySelector('iframe'),buttons=document.querySelectorAll('button');
+    const check=()=>{
+      const doc=frame.contentDocument;
+      if(!doc)return;
+      const bad=[doc.documentElement,...doc.querySelectorAll('header,.top-tools,footer,#content,dialog[open]')].filter(el=>el.clientWidth&&el.scrollWidth>el.clientWidth+1);
+      document.querySelector('output').textContent=bad.length?'Horizontal overflow on '+bad.map(el=>el.id||el.tagName).join(', '):'No horizontal overflow';
+    };
+    frame.onload=()=>{check();new MutationObserver(check).observe(frame.contentDocument.body,{subtree:true,childList:true});};
+    for (const b of buttons)b.addEventListener('click',()=>{
+      buttons.forEach(btn=>btn.setAttribute('aria-pressed',String(b===btn)));
+      [frame.width,frame.height]=b.textContent.split(' × ');
+      requestAnimationFrame(check);
+    });
+  </script>
+</body>
+</html>

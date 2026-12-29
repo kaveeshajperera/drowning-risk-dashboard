@@ -436,6 +436,7 @@
       <h3>${t('accuracy')}</h3><div class="badges">${accuracy.map(k=>badge(k)).join('')}</div>
       ${note('approxText')}${note('unmapped')}
       ${btn('land',t('nearby'),'primary wide','layers')}${note('landNote')}
+      ${btn('reference',t('landArea')+' ↗','outline wide')}
       ${s.land.length?btn('clearLand',t('clear')):''}
       ${btn('about',t('about'),'link wide')}`;
   }
@@ -553,6 +554,16 @@
     if(s.land.length)s.map.attributionControl.removeAttribution(credit);
     s.land=[];s.landLayer?.clearLayers();
   }
+  function reference(){
+    if(!s.map)return;
+    const c=s.map.getCenter(),zoom=Math.round(s.map.getZoom());
+    window.open('https://www.google.com/maps/@?api=1&map_action=map&center='+c.lat.toFixed(6)+','+c.lng.toFixed(6)+'&zoom='+zoom,'_blank','noopener,noreferrer');
+  }
+  function roadFallback(){
+    clearLand();
+    changeBase('road');
+    toast(t('landFail'));
+  }
   function showLand(elements){
     clearLand();const used=new Set();
     const lang=['en','si','ta'][s.lang];
@@ -571,7 +582,7 @@
       s.land.push(m);
     }
     if(s.land.length){s.map.attributionControl.addAttribution(credit);toast(s.land.length+' · '+t('landmark'))}
-    else toast(t('landFail'));
+    else roadFallback();
   }
   async function landmarks(){
     if(!s.map||s.busy)return;
@@ -580,8 +591,10 @@
     while(map.getZoom()<18&&map.getBounds().getEast()-map.getBounds().getWest()>.10)map.zoomIn(1,{animate:false});
     const b=map.getBounds(),box=[b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].map(n=>n.toFixed(5)).join(',');
     if(cache.has(box)){close();showLand(cache.get(box));return}
-    if(Date.now()-lastRequest<8000){toast(t('landFail'));return}
-    s.busy=true;lastRequest=Date.now();close();toast(t('loading'));
+    if(Date.now()-lastRequest<8000){close();roadFallback();return}
+    s.busy=true;lastRequest=Date.now();close();toast(t('landWait'));
+    const startBase=s.base;
+    const active=()=>s.base===startBase&&map.getZoom()>=15&&map.getBounds().intersects(b);
     const query='[out:json][timeout:18];('+
       'way["name"]["highway"~"^(primary|secondary|trunk|tertiary|residential)$"]('+box+');'+
       'nwr["name"]["bridge"]('+box+');nwr["name"]["waterway"]('+box+');'+
@@ -596,8 +609,8 @@
       if(!Array.isArray(data.elements))throw Error();
       const elements=data.elements.sort((a,b)=>+(!!(b.tags?.bridge||b.tags?.waterway))- +(!!(a.tags?.bridge||a.tags?.waterway)));
       if(cache.size>=10)cache.delete(cache.keys().next().value);
-      cache.set(box,elements);if(map.getBounds().intersects(b))showLand(elements);
-    }catch{toast(t('landFail'))}finally{s.busy=false;clearTimeout(timer)}
+      cache.set(box,elements);if(active())showLand(elements);
+    }catch{if(active())roadFallback()}finally{s.busy=false;clearTimeout(timer)}
   }
   function report(r=null){
     close();s.geoRequest++;s.report=r;s.point=null;
@@ -696,10 +709,7 @@
     on('rpin',startPick);on('rgps',()=>locate(true));
     on('cancel',()=>finishPick());on('landmarks',landmarks);
     on('pick-style',()=>changeBase(s.base==='road'?'satellite':'road'));
-    on('google',()=>{
-      const c=s.map.getCenter();
-      window.open('https://www.google.com/maps/@?api=1&map_action=map&center='+c.lat.toFixed(6)+','+c.lng.toFixed(6)+'&zoom='+Math.round(s.map.getZoom()),'_blank','noopener,noreferrer');
-    });
+    on('google',reference);
     on('copyDraft',()=>copy(Object.values(fields()).filter(Boolean).join('\n')));
     $('form').onsubmit=send;
     $('reporting').onclose=()=>s.geoRequest++;
@@ -759,6 +769,7 @@
         case 'download':downloadSummary();break;
         case 'about':panel('about');break;
         case 'land':landmarks();break;
+        case 'reference':reference();break;
         case 'clearLand':clearLand();panel('layers',true);break;
         case 'base':changeBase(v);panel('layers',true);break;
       }
