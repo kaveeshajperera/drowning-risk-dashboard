@@ -1,164 +1,119 @@
-/* National Drowning Risk Mapping Dashboard — map-first interface (V7)
- * Data stays in the approved Google Sheets CSV or local JSON file.
- * Public reporting is OPTIONAL and must be connected to a private Google Form.
- */
+/* National Drowning Risk Mapping Dashboard. Static client. The public feed is read-only. */
 (() => {
   'use strict';
-
-  const config = window.DASHBOARD_CONFIG || {};
-  const districts = window.SRI_LANKA_DISTRICTS || [];
-  const districtNames = districts.map(d => d.name);
-  const state = {
-    district: '', search: '', rows: [], dataLoaded: false, error: false, lastSuccess: null,
-    map: null, mapReady: false, basemapLayer: null, placeLabelLayer: null, placeNames: [], activeBasemap: 'satellite', boundaryLayer: null, markerLayer: null, selected: null,
-    high: true, low: false, unknown: false, crocodile: true, shown: 50,
-    pane: 'browse', panelOpen: false, picking: false, reportLocationId: '', reportPoint: null,
-    reportPin: null, userPin: null, toastTimer: null,
-    nearbyLayer: null, nearbyCache: new Map(), nearbyPending: false, nearbyLastQuery: 0
-  };
-  const $ = selector => document.querySelector(selector);
-  const $$ = selector => [...document.querySelectorAll(selector)];
-  const str = value => String(value ?? '').trim();
-  const esc = value => String(value ?? '').replace(/[&<>"']/g, chr => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[chr]));
-  const normalise = value => str(value).toLowerCase().replace(/district/gi, '').replace(/[\s_-]+/g, ' ').replace(/[^a-z ]/g, '').trim();
-  function canonicalDistrict(value) {
-    const key = normalise(value).replace(/moneragala/, 'monaragala').replace(/nuwaraeliya/, 'nuwara eliya');
-    return districtNames.find(name => normalise(name) === key) || str(value);
+  const cfg=window.DASHBOARD_CONFIG, districts=window.SRI_LANKA_DISTRICTS, R=window.Risk, L=window.L;
+  const $=id=>document.getElementById(id);
+  const esc=s=>String(s??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+  const icon=name=>`<svg class="icon" aria-hidden="true"><use href="#ic-${name}"/></svg>`;
+  const types=['river','tank','sea','falls','canal','quarry','lagoon','well','dam','pond','other'];
+  const levels=['high','low','unknown'], accuracy=['verified','approx','review'];
+  const s={lang:0,rows:[],aliases:{},names:{},words:new Map(),towns:[],areas:[],loaded:false,error:false,loading:false,
+    pane:'',previous:'',selected:null,coincident:[],base:'satellite',cluster:false,coverage:false,croc:true,
+    district:'',query:'',type:'',risks:new Set(['high']),quality:'',limit:50,near:null,radius:5,view:null,
+    map:null,focus:false,report:null,picking:false,geoRequest:0,visible:[],land:[]};
+  const mobile=()=>matchMedia('(max-width:760px)').matches;
+  const t=key=>window.WATER_TEXT[key]?.[s.lang]||key;
+  const loc=name=>s.lang&&s.names[name]?.[s.lang-1]||name;
+  const btn=(a,label,cl='outline',ic='',v='')=>`<button type="button" data-action="${a}" data-value="${esc(v)}" class="${cl}">${ic?icon(ic):''}${esc(label)}</button>`;
+  const external=(url,label)=>`<a class="external" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(label)} ↗</a>`;
+  const opt=(v,k,v0)=>`<option value="${esc(v)}" ${v===v0?'selected':''}>${esc(k)}</option>`;
+  const districtOpts=(selected,all=t('all'))=>opt('',all,selected)+districts.map(d=>opt(d.name,loc(d.name),selected)).join('');
+  const typeOpts=()=>opt('',t('any'),s.type)+types.map(k=>opt(k,t(k),s.type)).join('');
+  const badge=(k,label=t(k))=>`<span class="badge ${k}"><i></i>${esc(label)}</span>`;
+  const note=(k,cls='')=>`<p class="note ${cls}">${esc(t(k))}</p>`;
+  const sum=(rows,f)=>rows.filter(f).length;
+  const countBy=(rows,prop,k)=>sum(rows,r=>r[prop]===k);
+  let timer;
+  function toast(msg) {
+    clearTimeout(timer);$('toast').textContent=msg;$('toast').hidden=false;
+    timer=setTimeout(()=>$('toast').hidden=true,4300);
   }
-  function parseBoolean(value) { return ['yes','true','1','reported','present','y'].includes(str(value).toLowerCase()); }
-  function classify(value) {
-    const v = str(value).toLowerCase().replace(/[_-]/g,' ').replace(/\s+/g,' ');
-    if (['high','high risk','high risk area','high risk location'].includes(v)) return 'high';
-    if (['low','low risk','lower risk','low risk area','lower risk area'].includes(v)) return 'low';
-    return 'unknown';
+  const statusText=()=>s.error?(s.loaded?'stale':'failed'):!s.loaded?'loading':!s.checked?'reduced':'';
+  function status() {
+    const k=statusText();
+    $('status').hidden=!k;
+    $('status').innerHTML=k?t(k)+(k!=='loading'?btn('retry',t('retry'),'link'):''):'';
+    $('stamp').textContent=s.updated?t('updated')+' · '+s.updated:s.loaded?t('noDate'):'';
   }
-  function col(row, ...aliases) {
-    const columns = Object.keys(row);
-    for (const alias of aliases) {
-      const key = columns.find(c => c.toLowerCase().replace(/[^a-z0-9]/g,'') === alias.toLowerCase().replace(/[^a-z0-9]/g,''));
-      if (key !== undefined && str(row[key]) !== '') return row[key];
-    }
-    return '';
-  }
-  function normaliseRow(row, index) {
-    const latText = str(col(row, 'latitude','lat'));
-    const lngText = str(col(row, 'longitude','lng','lon'));
-    const lat = latText === '' ? null : Number(latText);
-    const lng = lngText === '' ? null : Number(lngText);
-    const valid = Number.isFinite(lat) && Number.isFinite(lng) && lat >= 5.7 && lat <= 10.1 && lng >= 79.3 && lng <= 82.2;
-    return {
-      id: str(col(row,'id','locationId')) || `site-${index + 1}`,
-      name: str(col(row,'locationName','location','placeName','riskLocation','site')),
-      district: canonicalDistrict(col(row,'district')),
-      moh: str(col(row,'mohArea','moh')),
-      ds: str(col(row,'dsDivision','ds')),
-      gn: str(col(row,'gnDivision','gn')),
-      risk: classify(col(row,'riskLevel','risk','riskCategory','riskClassification')),
-      waterbody: str(col(row,'waterbodyType','waterbody','waterBodyType')),
-      lat: valid ? lat : null, lng: valid ? lng : null,
-      croc: parseBoolean(col(row,'crocodileHazard','crocodile','crocodileRisk')),
-      notes: str(col(row,'notes','remarks')),
-      source: str(col(row,'source')),
-      year: str(col(row,'reportYear','year'))
-    };
-  }
-  function parseCSV(csv) {
-    const rows = []; let row = []; let field = ''; let quoted = false;
-    for (let i = 0; i < csv.length; i++) {
-      const c = csv[i];
-      if (c === '"') {
-        if (quoted && csv[i+1] === '"') { field += '"'; i++; }
-        else quoted = !quoted;
-      } else if (c === ',' && !quoted) { row.push(field); field = ''; }
-      else if ((c === '\r' || c === '\n') && !quoted) {
-        if (c === '\r' && csv[i+1] === '\n') i++;
-        row.push(field); field = '';
-        if (row.some(v => str(v) !== '')) rows.push(row);
-        row = [];
-      } else field += c;
-    }
-    if (field !== '' || row.length) {
-      row.push(field); if (row.some(v => str(v) !== '')) rows.push(row);
-    }
-    if (!rows.length) return [];
-    const headings = rows.shift().map((v,i) => i === 0 ? v.replace(/^\uFEFF/,'').trim() : v.trim());
-    return rows.map(fields => Object.fromEntries(headings.map((h,i) => [h, fields[i] ?? ''])));
-  }
-
-  const withinDistrict = row => !state.district || normalise(row.district) === normalise(state.district);
-  const riskShown = row => row.risk === 'high' && state.high || row.risk === 'low' && state.low || row.risk === 'unknown' && state.unknown;
-  const searchMatches = row => !state.search || [row.name,row.district,row.moh,row.ds,row.gn,row.waterbody].some(v => v.toLocaleLowerCase().includes(state.search));
-  function filteredRows() { return state.rows.filter(withinDistrict).filter(riskShown).filter(searchMatches); }
-  function statCount(value) { return state.dataLoaded ? value.toLocaleString('en-US') : '—'; }
-  function riskLabel(risk) { return risk === 'high' ? 'Reported high-risk' : risk === 'low' ? 'Reported lower-risk' : 'Unclassified'; }
-  function showToast(message) {
-    const target = $('#toast'); target.textContent = message; target.hidden = false;
-    if (state.toastTimer) window.clearTimeout(state.toastTimer);
-    state.toastTimer = window.setTimeout(() => { target.hidden = true; }, 3700);
-  }
-  function iconSymbol(name) { return `<svg class="icon" aria-hidden="true"><use href="#ic-${name}"/></svg>`; }
-
-  function setPanel(open, pane = state.pane) {
-    state.pane = pane; state.panelOpen = open;
-    $('#info-panel').classList.toggle('is-open', open);
-    $('#info-panel').setAttribute('aria-hidden', String(!open));
-    $('#toggle-panel').setAttribute('aria-expanded', String(open));
-    $('#toggle-panel').setAttribute('aria-label', open ? 'Close locations panel' : 'Open locations panel');
-    $('#drawer-scrim').hidden = !open;
-    $('#pane-browse').hidden = pane !== 'browse';
-    $('#pane-detail').hidden = pane !== 'detail';
-    $('#pane-about').hidden = pane !== 'about';
-    $('#panel-title').textContent = pane === 'detail' ? 'Location details' : pane === 'about' ? 'About the dashboard' : 'Explore risk areas';
-    if (open) $('#panel-scroll')?.scrollTo({top:0});
-  }
-  function closePopovers() {
-    $('#layer-popover').hidden = true;
-    $('#stats-popover').hidden = true;
-    $('#layers-toggle').setAttribute('aria-expanded','false');
-    $('#stats-toggle').setAttribute('aria-expanded','false');
-  }
-  function togglePopover(id, btnId) {
-    const target = $(id); const open = target.hidden;
-    closePopovers(); if (open) { target.hidden = false; $(btnId).setAttribute('aria-expanded','true'); }
-  }
-  function chooseDistrict(name) {
-    state.district = str(name) ? canonicalDistrict(name) : '';
-    $('#district-select').value = state.district;
-    $('#view-label').textContent = state.district ? `${state.district.toUpperCase()} · DISTRICT MAP` : 'SRI LANKA · NATIONAL MAP';
-    if (state.mapReady) {
-      const boundary = findDistrictBoundary(state.district);
-      if (boundary) state.map.fitBounds(boundary.getBounds(), {padding:[30,30],maxZoom:12,animate:true});
-      else if (state.district) {
-        const district = districts.find(d => d.name === state.district);
-        if (district) state.map.flyTo([district.lat, district.lng], 10, {duration:.6});
-      } else state.map.flyTo([7.86,80.77],7,{duration:.6});
-      updateBoundaryStyle();
-    }
-    state.shown = 50;
-    updateDistrictSummary(); renderLocations(); renderMarkers();
-  }
-  function findDistrictBoundary(name) {
-    if (!name || !state.boundaryLayer) return null;
-    let found = null;
-    state.boundaryLayer.eachLayer(layer => { if (normalise(layer._districtName) === normalise(name)) found = layer; });
-    return found;
-  }
-  function updateBoundaryStyle() {
-    if (!state.boundaryLayer) return;
-    state.boundaryLayer.eachLayer(layer => {
-      const active = state.district && normalise(layer._districtName) === normalise(state.district);
-      layer.setStyle({color:active?'#243B83':'#5378BB',weight:active?2.7:1.3,opacity:active?1:.75,fillColor:active?'#718ED8':'#809DC6',fillOpacity:active?.15:.035});
-      if (active) layer.bringToFront();
+  function translate() {
+    const code=['en','si','ta'][s.lang];
+    document.documentElement.lang=code;
+    document.title=t('title')+' | Sri Lanka';
+    $('lang').value=code;
+    document.querySelectorAll('[data-t]').forEach(el=>el.textContent=t(el.dataset.t));
+    document.querySelectorAll('[data-label]').forEach(el=>{
+      const label=t(el.dataset.label); el.title=label;el.setAttribute('aria-label',label);
     });
+    $('query').placeholder=t('search');
+    $('rdistrict').innerHTML=districtOpts($('rdistrict').value,'—');
+    $('rwater').innerHTML=opt('',t('other'),'')+Object.entries({
+      River:'river','Reservoir / Tank':'tank','Beach / Sea':'sea',Canal:'canal',Lake:'tank',Well:'well',Other:'other'
+    }).map(([v,k])=>opt(v,v==='Lake'?['Lake','විල','ஏரி'][s.lang]:t(k),$('rwater').value)).join('');
+    status();update();
+    if(s.map) drawBoundaries();
+  }
+  async function request(url,csv=false) {
+    const ac=new AbortController(),handle=setTimeout(()=>ac.abort(),25000);
+    try {
+      const res=await fetch(url,{cache:csv?'no-store':'default',signal:ac.signal});
+      if(!res.ok)throw Error('HTTP '+res.status);
+      if(!csv)return await res.json();
+      const body=await res.text();
+      if(/^\s*</.test(body))throw Error('Expected CSV');
+      return R.parseCSV(body);
+    } finally {clearTimeout(handle)}
+  }
+  async function assets() {
+    const local=path=>request('./data/'+path).catch(()=>null);
+    const [geo,aliases,names,places]=await Promise.all(['districts.geojson','search.json','translations.json','sri-lanka-place-labels.json'].map(local));
+    s.names=names||{};s.aliases=aliases||{};s.words=R.dictionary(s.names);
+    s.towns=(places||[]).map(([name,lat,lng])=>({name,lat,lng,hay:R.sound(name)}));
+    s.checked=!!(geo?.features?.length===25&&aliases&&Object.keys(aliases).length);
+    s.areas=s.checked?R.polygons(geo):[];
+    s.geo=geo;translate();
+  }
+  function indexRow(r) {
+    const content=[r.id,r.title,r.en,r.area,r.district,r.moh,r.ds,r.gn,r.water,...r.extra,...r.types.flatMap(v=>window.WATER_TEXT[v])];
+    r.hay=content.filter(Boolean).map(R.sound).join(' ');
+    r.nameHay=[r.title,r.en,...r.extra].map(R.sound).join(' ');
+  }
+  async function load(reload=false) {
+    if(s.loading)return;
+    s.loading=true;
+    try {
+      const csv=cfg.dataMode==='googleSheetsCsv';
+      const [raw]=await Promise.all([request(csv?cfg.googleSheetCsvUrl:'./data/risk-locations.json',csv),reload?assets():null]);
+      const rows=R.prepare(raw,s.aliases,s.areas);
+      if(!rows.length||!rows.some(r=>districts.some(d=>d.name===r.district)))throw Error('Missing records');
+      rows.forEach(indexRow);
+      s.rows=rows;s.loaded=true;s.error=false;
+      s.updated=rows.map(r=>r.update).filter(Boolean).sort().pop()||'';
+      if(s.selected){
+        const current=rows.find(r=>r.slug&&r.slug===s.selected.slug);
+        if(!current&&s.pane==='detail')close();
+        s.selected=current||null;
+      }
+      if(s.pane==='same')close();
+      s.coincident=[];
+      drawBoundaries();
+    } catch(e){s.error=true;console.warn('Report refresh failed',e.message)}
+    s.loading=false;status();update(true);
+    if(!s.opened&&s.loaded){s.opened=true;followLink()}
   }
 
-  function mapMessage(message, error = false) {
-    const el = $('#map-veil');
-    if (!message) { el.hidden = true; return; }
-    el.hidden = false;
-    el.querySelector('strong').textContent = message;
-    el.querySelector('small').textContent = error ? 'Try refreshing or checking your internet connection.' : 'Connecting to mapping services…';
-    el.querySelector('.spinner').hidden = error;
+  function activeRows() {
+    const match=R.terms(s.query,s.words);
+    const rows=s.rows.filter(r=>{
+      if(s.district&&r.district!==s.district||!s.risks.has(r.risk)||s.type&&!r.types.includes(s.type)||s.quality&&s.quality!==r.quality)return false;
+      if(s.view&&(!r.key||!s.view.contains([r.lat,r.lng])))return false;
+      if(s.near) {
+        if(!r.key)return false;
+        r.km=R.distance(r,s.near);
+        if(r.km>s.radius)return false;
+      }
+      return match(r.hay);
+    });
+    return rows.sort((a,b)=>s.near?a.km-b.km:(s.query?+match(b.nameHay)- +match(a.nameHay):0)||levels.indexOf(a.risk)-levels.indexOf(b.risk));
   }
   const mapBackgrounds = {
     satellite: {
@@ -179,7 +134,7 @@
       url: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
       options: {
         maxZoom: 19,
-        attribution: config.tileAttribution || '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
+        attribution: cfg.tileAttribution || '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> contributors'
       }
     }
   };
@@ -197,598 +152,632 @@
     'Chilaw','Kuliyapitiya','Nikaweratiya','Kataragama','Tissamaharama',
     'Kalmunai','Akkaraipattu','Kattankudy','Eravur','Point Pedro'
   ]);
-
-  async function loadPlaceNames() {
-    try {
-      const response = await fetch('./data/sri-lanka-place-labels.json');
-      if (!response.ok) throw new Error('Local place names unavailable');
-      const rows = await response.json();
-      state.placeNames = rows.filter(r => Array.isArray(r) && typeof r[0] === 'string'
-        && Number.isFinite(r[1]) && Number.isFinite(r[2]));
-      renderModernLabels();
-      if (state.search) { renderLocations(); showDistrictSearch(state.search); showTownSearch(state.search); }
-    } catch (error) {
-      console.warn('Local place labels unavailable; satellite imagery remains available.', error);
-    }
+  function changeBase(k) {
+    if(!s.map)return;
+    if(s.tiles)s.map.removeLayer(s.tiles);
+    const b=mapBackgrounds[k];
+    s.base=k;
+    s.tiles=L.tileLayer(b.url,b.options).addTo(s.map);
+    $('pick-style').textContent=t(k==='road'?'satellite':'road');
+    draw();
   }
-
-  function renderModernLabels() {
-    if (!state.mapReady || !state.placeLabelLayer || !state.placeNames.length
-        || state.activeBasemap !== 'satellite') return;
-    const map = state.map;
-    const zoom = map.getZoom();
-    const bounds = map.getBounds().pad(0.13);
-    const cellX = zoom <= 9 ? 135 : zoom <= 11 ? 116 : 100;
-    const cellY = zoom <= 9 ? 52 : 39;
-    const used = new Set();
-    state.placeLabelLayer.clearLayers();
-
-    const candidates = state.placeNames
-      .filter(r => bounds.contains([r[1], r[2]]))
-      .filter(r => zoom >= 9 || prominentTownNames.has(r[0]))
-      .sort((a,b) => Number(prominentTownNames.has(b[0])) - Number(prominentTownNames.has(a[0])));
-    let count = 0;
-    for (const r of candidates) {
-      if (count >= 150) break;
-      const pt = map.latLngToContainerPoint([r[1],r[2]]);
-      const cx = Math.floor(pt.x/cellX), cy = Math.floor(pt.y/cellY);
-      const key = cx + ':' + cy;
-      if (used.has(key)) continue;
-      used.add(key);
-      const major = prominentTownNames.has(r[0]);
-      const icon = window.L.divIcon({
-        className:'place-label-anchor',
-        html:'<span class="modern-place-label ' + (major?'major':'minor') + '">' + esc(r[0]) + '</span>',
-        iconSize:[0,0],iconAnchor:[0,0]
-      });
-      window.L.marker([r[1],r[2]],{icon,pane:'placeLabels',interactive:false,keyboard:false})
-        .addTo(state.placeLabelLayer);
-      count++;
-    }
+  function fit(bounds,maxZoom=14) {
+    if(!s.map)return;
+    const side=s.pane&&!mobile()?Math.min(430,innerWidth*.41):0;
+    s.map.fitBounds(bounds,{animate:false,paddingTopLeft:[side+20,mobile()?115:80],paddingBottomRight:[45,70],maxZoom});
   }
-
-  function setMapBackground(mode) {
-    const definition = mapBackgrounds[mode];
-    if (!definition || !state.mapReady) return;
-    const layer = window.L.tileLayer(definition.url, definition.options);
-    if (state.basemapLayer) state.map.removeLayer(state.basemapLayer);
-    state.basemapLayer = layer;
-    state.activeBasemap = mode;
-    layer.addTo(state.map);
-    layer.bringToBack();
-    // Lightweight local labels: HTML typography, not pre-rendered raster text.
-    // Town coordinates are from an attributed Sri Lankan locality dataset.
-    if (state.placeLabelLayer) {
-      state.map.removeLayer(state.placeLabelLayer);
-      state.placeLabelLayer = null;
-    }
-    if (mode === 'satellite') {
-      if (!state.map.getPane('placeLabels')) {
-        const labelsPane = state.map.createPane('placeLabels');
-        labelsPane.style.zIndex = '350';
-        labelsPane.style.pointerEvents = 'none';
-      }
-      state.placeLabelLayer = window.L.layerGroup().addTo(state.map);
-      renderModernLabels();
-    }
-    document.querySelectorAll('input[name="basemap"]').forEach(input => {
-      input.checked = input.value === mode;
-    });
-    const pickStyleButton = $('#pick-map-style');
-    if (pickStyleButton) pickStyleButton.textContent = mode === 'road' ? 'Satellite view' : 'Road view';
-  }
-
+  function nationalView(){fit([[5.89,79.52],[9.89,81.89]],10)}
   function initMap() {
-    if (!window.L) { mapMessage('Map library could not be loaded', true); return; }
-    const L = window.L;
-    const map = L.map('risk-map', {zoomControl:false,minZoom:6,maxZoom:18,preferCanvas:true}).setView([7.86,80.77],7);
-    state.map = map; state.mapReady = true;
-    setMapBackground('satellite');
-    map.on('moveend zoomend', renderModernLabels);
-    loadPlaceNames();
-    L.control.zoom({position:'bottomright'}).addTo(map);
-    state.markerLayer = typeof L.markerClusterGroup === 'function' ? L.markerClusterGroup({showCoverageOnHover:false,chunkedLoading:true,maxClusterRadius:44,disableClusteringAtZoom:14,iconCreateFunction(cluster) {
-      return L.divIcon({html:`<div>${cluster.getChildCount()}</div>`,className:'risk-cluster',iconSize:[41,41]});
-    }}) : L.layerGroup();
-    state.markerLayer.addTo(map);
-    map.on('click', event => {
-      if (state.picking) { setReportPoint(event.latlng.lat,event.latlng.lng); finishPicking(); }
+    if(!L){$('risk-map').textContent=t('mapFail');return}
+    s.map=L.map('risk-map',{zoomControl:false,zoomSnap:.25,minZoom:5,maxZoom:18,preferCanvas:true,
+      attributionControl:true,zoomAnimation:false,markerZoomAnimation:false}).setView([7.87,80.7],7);
+    s.pins=L.layerGroup().addTo(s.map);
+    s.labels=L.layerGroup().addTo(s.map);
+    s.map.createPane('labels').style.zIndex=450;
+    s.map.getPane('labels').style.pointerEvents='none';
+    s.landLayer=L.layerGroup().addTo(s.map);
+    s.map.createPane('landmarks').style.zIndex=500;
+    s.map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
+    changeBase('satellite');nationalView();
+    s.map.on('moveend',()=>{
+      if(s.map.getZoom()>=9&&!s.near&&!s.picking&&s.pane!=='detail')$('here').hidden=false;
+      else $('here').hidden=true;
+      draw();
     });
-    mapMessage(null);
-    loadBoundaries();
-    setTimeout(() => map.invalidateSize(),130);
-  }
-  async function loadBoundaries() {
-    if (!config.districtBoundaryUrl || !state.mapReady) return;
-    const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(),16000);
-    try {
-      const response = await fetch(config.districtBoundaryUrl,{signal:controller.signal});
-      if (!response.ok) throw Error(`Boundary service ${response.status}`);
-      const json = await response.json();
-      state.boundaryLayer = window.L.geoJSON(json, {
-        style:() => ({color:'#5378BB',weight:1.3,opacity:.75,fillColor:'#809DC6',fillOpacity:.035}),
-        onEachFeature:(feature,layer) => {
-          const p = feature.properties || {};
-          const name = canonicalDistrict(p.district_name || p.shapeName || p.adm2_en || p.name || '');
-          layer._districtName = name;
-          if (name) layer.bindTooltip(esc(name),{sticky:true,className:'district-tooltip'});
-          layer.on('click',() => { if (!state.picking && districtNames.includes(name)) chooseDistrict(name); });
-          layer.on('mouseover',() => { if (!state.district) layer.setStyle({weight:2,fillOpacity:.1}); });
-          layer.on('mouseout',updateBoundaryStyle);
-        }
-      }).addTo(state.map);
-      updateBoundaryStyle();
-    } catch(error) {
-      console.warn('District boundaries are not available. District-centre navigation remains available.',error);
-    } finally { clearTimeout(timeout); }
-  }
-
-  function renderMarkers() {
-    if (!state.mapReady || !state.markerLayer) return;
-    state.markerLayer.clearLayers();
-    const rows = filteredRows().filter(row => row.lat !== null);
-    for (const row of rows) {
-      const showCroc = state.crocodile && row.croc;
-      const markerIcon = window.L.divIcon({className:'',html:`<div class="risk-marker ${row.risk}">${showCroc?'<span class="croc" aria-label="Crocodile hazard reported">🐊</span>':''}</div>`,iconSize:[24,29],iconAnchor:[11,27]});
-      const marker = window.L.marker([row.lat,row.lng],{icon:markerIcon,title:row.name});
-      marker.bindTooltip(esc(row.name),{direction:'top',offset:[0,-22]});
-      marker.on('click',() => { if (state.picking) {setReportPoint(row.lat,row.lng);finishPicking();} else showDetails(row); });
-      state.markerLayer.addLayer(marker);
-    }
-  }
-
-  function updateDistrictSummary() {
-    const rows = state.rows.filter(withinDistrict);
-    const districtNote = state.district ? `Showing reported sites in ${state.district} District.` : 'Browse district-reported drowning-prone locations across Sri Lanka.';
-    $('#district-summary-note').textContent = districtNote;
-    $('#district-high').textContent = statCount(rows.filter(r => r.risk === 'high').length);
-    $('#district-low').textContent = statCount(rows.filter(r => r.risk === 'low').length);
-    $('#district-mapped').textContent = statCount(rows.filter(r => r.lat !== null).length);
-  }
-  function updateNational() {
-    $('#kpi-high').textContent = statCount(state.rows.filter(r => r.risk === 'high').length);
-    $('#kpi-districts').textContent = statCount(new Set(state.rows.map(r => r.district).filter(Boolean)).size);
-    $('#kpi-mapped').textContent = statCount(state.rows.filter(r => r.lat !== null).length);
-    $('#kpi-hazards').textContent = statCount(state.rows.filter(r => r.croc).length);
-    const status = $('#connection-status');
-    status.classList.toggle('connected',!state.error && state.dataLoaded);
-    status.classList.toggle('error',state.error);
-    $('#connection-text').textContent = state.error ? (state.dataLoaded ? 'Using last loaded data' : 'Data unavailable') : state.dataLoaded ? 'Location data connected' : 'No dataset connected';
-    const stamp = state.lastSuccess ? new Date(state.lastSuccess).toLocaleString('en-LK',{dateStyle:'medium',timeStyle:'short'}) : null;
-    $('#data-refreshed').textContent = stamp ? `Data retrieved: ${stamp}` : 'Location data pending';
-    $('#about-data-meta').textContent = stamp ? `Last successful data retrieval: ${stamp}. Source: public district-level risk-area dataset.` : 'No location dataset loaded.';
-  }
-  function renderLocations() {
-    const rows = filteredRows();
-    const target = $('#location-results');
-    $('#search-count').textContent = state.dataLoaded ? `${rows.length.toLocaleString('en-US')} results` : 'No records';
-    if (!rows.length) {
-      target.innerHTML = `<div class="small-note">${state.dataLoaded ? 'No locations match these search and layer settings.' : 'Location records will appear when the public data feed becomes available.'}</div>`;
-      $('#show-more').hidden = true;
-      return;
-    }
-    const sorted = rows.slice().sort((a,b) => (a.risk==='high'?0:a.risk==='low'?1:2)-(b.risk==='high'?0:b.risk==='low'?1:2));
-    target.innerHTML = sorted.slice(0,state.shown).map(row => `
-      <button class="location-item ${row.lat === null?'':'has-coords'}" type="button" data-site-id="${esc(row.id)}">
-        <span class="pin-bubble ${row.risk}">${iconSymbol('pin')}</span>
-        <span class="location-item-body"><span class="location-item-name">${esc(row.name)}</span>
-        <span class="location-item-meta">${esc(row.district)} · ${row.risk === 'high' ? 'High-risk' : row.risk === 'low' ? 'Lower-risk' : 'Unclassified'}${row.lat===null?' · Unmapped':''}</span></span>
-        ${iconSymbol('chevron')}
-      </button>`).join('');
-    target.querySelectorAll('[data-site-id]').forEach(btn => btn.addEventListener('click',() => {
-      const row = state.rows.find(r => r.id === btn.dataset.siteId);
-      if (row) showDetails(row);
-    }));
-    $('#show-more').hidden = sorted.length <= state.shown;
-  }
-  function detailRow(title,value) { return value ? `<div class="detail-row"><dt>${esc(title)}</dt><dd>${esc(value)}</dd></div>` : ''; }
-  function showDetails(row) {
-    state.selected = row;
-    const risk = riskLabel(row.risk);
-    $('#location-detail').innerHTML = `
-      <span class="risk-chip ${row.risk}"><span class="swatch ${row.risk}"></span> ${esc(risk)}</span>
-      <h3 class="detail-title">${esc(row.name)}</h3>
-      <div class="detail-location-info"><dl style="margin:0">
-        ${detailRow('District',row.district)}${detailRow('MOH area',row.moh)}
-        ${detailRow('DS division',row.ds)}${detailRow('GN division',row.gn)}
-        ${detailRow('Water body',row.waterbody)}${detailRow('Reported period',row.year)}
-        ${detailRow('Source',row.source)}${row.lat!==null?detailRow('Coordinates',`${row.lat.toFixed(6)}, ${row.lng.toFixed(6)}`):''}
-      </dl></div>
-      ${row.croc?'<div class="detail-warning">🐊 Potential crocodile hazard reported for this location.</div>':''}
-      ${row.notes?`<div class="detail-notes"><small>REPORT REMARKS</small><p>${esc(row.notes)}</p></div>`:''}
-      <div class="detail-warning">Risk classifications reflect submitted district reports; map coordinates may be approximate. A lower-risk label does not guarantee safety.</div>
-      <div class="detail-actions">
-        ${row.lat!==null?`<button type="button" class="detail-map-link" id="focus-site">View on map</button>`:'<span class="detail-map-link" style="opacity:.55">No mapped point</span>'}
-        <button type="button" class="detail-correct" id="correct-site">Suggest a correction</button>
-      </div>`;
-    setPanel(true,'detail');
-    const focus = $('#focus-site'); if (focus) focus.addEventListener('click',() => {
-      if (state.mapReady && row.lat !== null) state.map.flyTo([row.lat,row.lng],Math.max(state.map.getZoom(),13),{duration:.5});
-      if (window.innerWidth < 721) setPanel(false);
+    s.map.on('click',e=>{
+      if(s.picking){finishPick(e.latlng);}
+      else if(s.pane&&mobile())close();
     });
-    $('#correct-site').addEventListener('click',() => startReport(row));
-    if (state.mapReady && row.lat !== null && window.innerWidth >= 721) {
-      state.map.flyTo([row.lat,row.lng],Math.max(state.map.getZoom(),11),{duration:.5});
-    }
+    s.map.on('zoomstart',()=>s.labels.clearLayers());
   }
-
-  async function fetchLocations() {
-    const useCsv = config.dataMode === 'googleSheetsCsv';
-    if (useCsv && !str(config.googleSheetCsvUrl)) throw Error('Google Sheets CSV URL is not configured');
-    const url = useCsv ? config.googleSheetCsvUrl : './data/risk-locations.json';
-    const response = await fetch(url,{cache:'no-store'});
-    if (!response.ok) throw Error(`Data request failed (${response.status})`);
-    const data = useCsv ? parseCSV(await response.text()) : await response.json();
-    if (!Array.isArray(data)) throw Error('Unexpected dataset format');
-    return data.map(normaliseRow).filter(row => row.name && row.district);
-  }
-  async function loadLocations() {
-    try {
-      const rows = await fetchLocations();
-      state.rows = rows; state.dataLoaded = true; state.error = false; state.lastSuccess = Date.now();
-    } catch(error) {
-      console.error('Could not retrieve the drowning risk dataset:',error);
-      state.error = true;
-      if (!state.dataLoaded) { state.rows = []; state.lastSuccess = null; }
-      showToast(state.dataLoaded ? 'Data refresh failed — showing previously loaded records.' : 'Could not connect to the location dataset.');
-    }
-    updateNational();updateDistrictSummary();renderLocations();renderMarkers();
-    if (state.selected) {
-      const sameRow = state.rows.find(r => r.id === state.selected.id);
-      if (sameRow && state.pane==='detail') showDetails(sameRow);
-    }
-  }
-
-  function resetSearch() {
-    state.search = ''; $('#map-search').value = ''; $('#clear-search').hidden = true;state.shown = 50;
-    renderLocations(); renderMarkers();
-  }
-  function showDistrictSearch(term) {
-    const matches = !term ? [] : districts.filter(d => d.name.toLowerCase().includes(term)).slice(0,8);
-    if (!matches.length) return;
-    const target = $('#location-results');
-    const first = document.createElement('div');
-    first.innerHTML = `<div class="list-title"><strong>Matching districts</strong></div>${matches.map(d => `<button type="button" class="location-item district-search-result" data-district="${esc(d.name)}"><span class="pin-bubble unknown">${iconSymbol('layers')}</span><span class="location-item-body"><span class="location-item-name">${esc(d.name)}</span><span class="location-item-meta">Zoom to district</span></span>${iconSymbol('chevron')}</button>`).join('')}`;
-    target.prepend(first);
-    first.querySelectorAll('button[data-district]').forEach(btn => btn.addEventListener('click',() => {
-      chooseDistrict(btn.dataset.district);resetSearch();setPanel(true,'browse');
-    }));
-  }
-
-  function showTownSearch(term) {
-    if (!term || term.length < 2 || !state.placeNames.length) return;
-    const matches = state.placeNames
-      .map((place,index) => ({place,index}))
-      .filter(({place}) => place[0].toLowerCase().includes(term))
-      .sort((a,b) => a.place[0].length-b.place[0].length)
-      .slice(0,8);
-    if (!matches.length) return;
-    const section=document.createElement('div');
-    section.innerHTML='<div class="list-title"><strong>Matching towns &amp; villages</strong></div>'+
-      matches.map(({place,index}) => '<button type="button" class="location-item" data-place-index="'+index+'">' +
-      '<span class="pin-bubble unknown">'+iconSymbol('pin')+'</span><span class="location-item-body">' +
-      '<span class="location-item-name">'+esc(place[0])+'</span>' +
-      '<span class="location-item-meta">Zoom to this locality · reference place</span></span>' +iconSymbol('chevron')+'</button>').join('');
-    $('#location-results').prepend(section);
-    section.querySelectorAll('[data-place-index]').forEach(btn=>btn.addEventListener('click',()=>{
-      const place=state.placeNames[Number(btn.dataset.placeIndex)];
-      if (!place || !state.mapReady) return;
-      resetSearch();
-      if (state.district) {
-        state.district='';
-        $('#district-select').value='';
-        $('#view-label').textContent='SRI LANKA · NATIONAL MAP';
-        updateBoundaryStyle();
-        updateDistrictSummary();renderLocations();renderMarkers();
+  function drawBoundaries(){
+    if(!s.map||!s.geo)return;
+    if(s.lines)s.map.removeLayer(s.lines);
+    const counts=new Map(districts.map(d=>[d.name,countBy(s.rows,'district',d.name)]));
+    s.lines=L.geoJSON(s.geo,{
+      style:f=>{
+        const name=f.properties.name, on=s.district===name;
+        const has=counts.get(name);
+        return {weight:on?2.6:s.coverage?1.5:.9,color:on?'#ffd879':'#b2ccff',opacity:on?1:.63,
+          fillColor:s.coverage&&s.loaded?(has?'#2375df':'#c3cbd5'):'#426aba',fillOpacity:s.coverage?.46:on?.2:.018};
+      },
+      onEachFeature:(f,layer)=>{
+        const name=f.properties.name;
+        layer.on('click',e=>{
+          if(s.picking)return;
+          if(s.coverage||s.map.getZoom()<9){districtSelect(name);L.DomEvent.stop(e)}
+          else if(mobile())close();
+        });
+        if(s.coverage&&s.loaded)layer.bindTooltip(esc(loc(name))+' · '+(counts.get(name)||t('noData')),{sticky:true});
       }
-      state.map.flyTo([place[1],place[2]],14,{duration:.7});
-      setPanel(false);
-      showToast('Zoom in and choose the exact water-body location, not just the town centre.');
-    }));
+    }).addTo(s.map);
   }
-
-  function toggleRisk(name,checked) {
-    state[name] = checked; state.shown = 50;
-    renderLocations();renderMarkers();
+  function districtSelect(name) {
+    clearSpatial();s.district=name;s.query='';s.typing=false;s.limit=50;
+    if(mobile()&&s.pane!=='browse')close();
+    let layer;
+    s.lines?.eachLayer(l=>{if(l.feature.properties.name===name)layer=l});
+    if(layer)fit(layer.getBounds(),12);
+    else if(!name)nationalView();
+    else { const d=districts.find(d=>d.name===name); if(d)s.map?.setView([d.lat,d.lng],10) }
+    if(!mobile()&&s.pane!=='browse')panel('browse');
+    drawBoundaries();update();
   }
-  function locateUser(forReport = false) {
-    if (!navigator.geolocation) {showToast('Your browser does not support location access.');return;}
-    navigator.geolocation.getCurrentPosition(pos => {
-      const {latitude,longitude} = pos.coords;
-      if (forReport) {setReportPoint(latitude,longitude);showToast('GPS position added; check and adjust the pin on the map.');}
-      else if (state.mapReady) {
-        state.map.flyTo([latitude,longitude],13,{duration:.6});
-        if (state.userPin) state.map.removeLayer(state.userPin);
-        state.userPin=window.L.circleMarker([latitude,longitude],{radius:8,color:'#fff',weight:3,fillColor:'#527DD3',fillOpacity:1}).addTo(state.map);
-        showToast('Your approximate device location is shown as a blue dot.');
+  const latlng=r=>[r.lat,r.lng];
+  function draw(){
+    if(!s.map)return;
+    const map=s.map,z=map.getZoom(),bounds=map.getBounds().pad(.12);
+    const symbols=new Map(),rects=[];
+    s.pins.clearLayers();s.labels.clearLayers();
+    const selected=s.pane==='detail'?s.selected:null;
+    const rows=selected&&!selected.key||s.coverage&&!s.district&&!selected?[]:selected?.key&&!s.visible.includes(selected)?s.visible.concat(selected):s.visible;
+    for(const r of rows){
+      if(!r.key||!bounds.contains(latlng(r)))continue;
+      const p=map.latLngToContainerPoint(latlng(r));
+      const key=s.cluster&&z<14?`${Math.floor(p.x/46)}-${Math.floor(p.y/46)}`:r.key;
+      if(!symbols.has(key))symbols.set(key,[]);
+      symbols.get(key).push(r);
+    }
+    for(const group of symbols.values()){
+      const r=group.find(r=>r.risk==='high')||group[0],multi=group.length>1;
+      const cluster=multi&&group.some(g=>g.key!==r.key);
+      const large=z>=10, size=cluster?36:large?30:z<8.5?12:18;
+      const ll=cluster?L.latLngBounds(group.map(latlng)).getCenter():latlng(r);
+      const p=map.latLngToContainerPoint(ll);
+      rects.push([p.x-size/2,p.y-size/2,p.x+size/2,p.y+size/2]);
+      const label=multi?`${group.length} · ${t('list')}`:`${r.title} · ${t(r.quality)}`;
+      const warn=s.croc&&group.some(g=>g.croc);
+      const cls=cluster?'group':r.quality+(size===12?' small':'');
+      const symbol=L.divIcon({className:'map-dot',iconSize:[size,size],html:
+        `<span class="dot ${r.risk} ${cls} ${group.includes(selected)?'chosen':''}">${cluster||multi&&large?group.length:''}${warn?'<b>!</b>':''}</span>`});
+      const m=L.marker(ll,{icon:symbol,title:label,keyboard:true,zIndexOffset:group.includes(selected)?1000:0})
+        .on('click',()=>{
+          if(s.picking){toast(t('pick'));return}
+          if(cluster)fit(L.latLngBounds(group.map(latlng)),17);
+          else if(multi){s.coincident=group;panel('same')}
+          else details(r);
+        }).addTo(s.pins);
+      m.getElement()?.setAttribute('aria-label',label);
+      m.bindTooltip(esc(label)+(warn?' · '+t('croc'):''),{direction:'top',offset:[0,-12]});
+    }
+    if(s.base!=='satellite')return;
+    const candidates=s.towns.filter(p=>bounds.contains(latlng(p))&&(z>=9||prominentTownNames.has(p.name)))
+      .sort((a,b)=>+prominentTownNames.has(b.name)- +prominentTownNames.has(a.name));
+    let n=0;
+    for(const p of candidates){
+      const major=prominentTownNames.has(p.name),xy=map.latLngToContainerPoint(latlng(p));
+      const name=loc(p.name),width=Math.max(32,name.length*(s.lang?5.3:4.1)+5);
+      let spot;
+      for(const [dx,dy] of [[0,0],[0,-24],[0,24],[width+15,0],[-width-15,0]].slice(0,major?5:1)){
+        const x=xy.x+dx,y=xy.y+dy;
+        const b=[x-width,y-11,x+width,y+11];
+        if(rects.some(a=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1]))continue;
+        spot=[dx,dy];rects.push(b);break;
       }
-    },err => showToast(err.code === 1 ? 'Location permission was denied.' : 'Could not determine your location.'),
-    {enableHighAccuracy:false,timeout:12000,maximumAge:60000});
+      if(!spot)continue;
+      const tag=L.divIcon({className:'place',iconSize:[0,0],iconAnchor:spot.map(v=>-v),
+        html:`<span class="${major?'major':''}">${esc(name)}</span>`});
+      L.marker(latlng(p),{icon:tag,pane:'labels',interactive:false,keyboard:false}).addTo(s.labels);
+      if(++n>=100)break;
+    }
   }
-
-
-  // Optional, user-triggered small-area POI lookup.
-  // The public Overpass API is NOT a guaranteed production service.
-  // Do not query on map movement: that would overload a shared service.
-  function openGoogleMapsAtCenter() {
-    if (!state.mapReady) return;
-    const p=state.map.getCenter();
-    const url='https://www.google.com/maps/@?api=1&map_action=map&center='+
-      p.lat.toFixed(6)+','+p.lng.toFixed(6)+'&zoom='+Math.min(18,Math.max(12,state.map.getZoom()));
-    window.open(url,'_blank','noopener,noreferrer');
+  function clearSpatial(){
+    s.geoRequest++;s.near=null;s.view=null;s.gps?.remove();s.radiusRing?.remove();
   }
-
-  function nearbyKind(tags) {
-    const amenity=tags.amenity || '';
-    const tourist=tags.tourism || '';
-    if (['restaurant','cafe','fast_food'].includes(amenity)) return ['Food & drink','🍴'];
-    if (['attraction','viewpoint','museum'].includes(tourist) || tags.historic) return ['Attraction / landmark','🏛️'];
-    if (['hotel','guest_house'].includes(tourist)) return ['Accommodation','🏨'];
-    if (['hospital','pharmacy'].includes(amenity)) return ['Health facility','✚'];
-    if (tags.shop) return ['Shop','🛍️'];
-    if (amenity === 'school') return ['School','🏫'];
-    if (amenity === 'place_of_worship') return ['Place of worship','⛪'];
-    if (amenity === 'fuel') return ['Fuel station','⛽'];
-    if (amenity === 'police') return ['Police station','👮'];
-    return ['Local landmark','📍'];
+  function clearFilters(all=false) {
+    clearSpatial();s.district='';s.query='';s.typing=false;s.type='';s.quality='';s.limit=50;
+    s.risks=new Set(all?levels:['high']);s.coverage=false;drawBoundaries();
   }
-
-  function displayNearbyPlaces(elements) {
-    if (!state.mapReady) return;
-    if (state.nearbyLayer) state.map.removeLayer(state.nearbyLayer);
-    if (!state.map.getPane('nearbyReference')) {
-      const pane=state.map.createPane('nearbyReference');
-      pane.style.zIndex='590';
-    }
-    state.nearbyLayer=window.L.layerGroup().addTo(state.map);
-    const seen=new Set();
-    let rendered=0;
-    for(const place of elements) {
-      if(rendered>=100) break;
-      const tags=place.tags || {};
-      const name=str(tags.name || tags['name:en'] || '');
-      const lat=Number(place.lat ?? place.center?.lat);
-      const lng=Number(place.lon ?? place.center?.lon);
-      if(!name || !Number.isFinite(lat) || !Number.isFinite(lng)) continue;
-      const key=name.toLowerCase()+'|'+lat.toFixed(4)+'|'+lng.toFixed(4);
-      if(seen.has(key))continue;
-      seen.add(key);
-      const [kind,emoji]=nearbyKind(tags);
-      const icon=window.L.divIcon({
-        className:'nearby-reference-icon',
-        html:'<span class="nearby-symbol" title="'+esc(kind)+'">'+emoji+'</span>',
-        iconSize:[28,28],iconAnchor:[14,14]
-      });
-      const gm='https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(lat.toFixed(6)+','+lng.toFixed(6));
-      const marker=window.L.marker([lat,lng],{icon,pane:'nearbyReference',title:name});
-      marker.bindTooltip(esc(name),{direction:'top'});
-      marker.bindPopup('<div class="poi-popup"><strong>'+esc(name)+'</strong><small>'+esc(kind)+
-        ' · OpenStreetMap reference place, not a drowning-risk location</small>' +
-        '<a href="'+gm+'" target="_blank" rel="noopener noreferrer">View in Google Maps ↗</a></div>');
-      marker.on('click',()=>{ if(state.picking) showToast('Choose the water body itself, not the nearby landmark marker.'); });
-      marker.addTo(state.nearbyLayer);
-      rendered++;
-    }
-    $('#nearby-places-status').textContent=rendered
-      ? rendered+' reference places shown around the area you searched. Move the map and select the button again to refresh.'
-      : 'No named reference places were returned for this area. Try Road view or Google Maps.';
-    showToast(rendered ? 'Showing '+rendered+' nearby reference places. These are not risk sites.' : 'No named places found here.');
-    state.map.attributionControl.addAttribution('Reference places © <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>');
+  function locate(forReport=false) {
+    const req=++s.geoRequest;
+    const say=k=>forReport?$('formStatus').textContent=t(k):toast(t(k));
+    const failure=()=>{if(req===s.geoRequest)say('locationFail')};
+    if(!navigator.geolocation||!s.map){failure();return}
+    say('locating');
+    navigator.geolocation.getCurrentPosition(({coords})=>{
+      if(req!==s.geoRequest)return;
+      const p={lat:coords.latitude,lng:coords.longitude};
+      if(!R.inSriLanka(p.lat,p.lng)){failure();return}
+      if(forReport){setPoint(p);$('formStatus').textContent='';return}
+      clearFilters(true);s.near=p;$('here').hidden=true;$('toast').hidden=true;
+      s.gps=L.circleMarker(latlng(p),{radius:8,color:'#fff',fillColor:'#0868de',fillOpacity:1,interactive:false}).addTo(s.map);
+      panel('browse');radius(s.radius);
+    },failure,{timeout:12000,enableHighAccuracy:forReport,maximumAge:forReport?0:30000});
   }
-
-  async function loadNearbyPlaces() {
-    if(!state.mapReady || state.nearbyPending)return;
-    const bounds=state.map.getBounds();
-    if(state.map.getZoom()<15 || bounds.getEast()-bounds.getWest()>.10 || bounds.getNorth()-bounds.getSouth()>.10) {
-      showToast('Zoom in closer (at least level 15) before loading nearby places.');
-      return;
+  function radius(n){
+    s.radius=n;s.limit=50;s.radiusRing?.remove();
+    s.radiusRing=L.circle(latlng(s.near),{radius:n*1000,color:'#90c0ff',weight:2,dashArray:'6 5',fillOpacity:.09,interactive:false}).addTo(s.map);
+    fit(s.radiusRing.getBounds(),16);update();
+  }
+  function inView(){
+    if(!s.map)return;
+    s.coverage=false;
+    clearSpatial();s.district='';s.query='';s.typing=false;s.limit=50;
+    s.view=s.map.getBounds();$('here').hidden=true;
+    drawBoundaries();panel('browse');update();
+  }
+  function panel(p,keep=false){
+    if(!keep){$('drawer').style.removeProperty('--sheet');$('content').scrollTop=0}
+    s.pane=p;$('drawer').hidden=false;$('site').dataset.panel=p;
+    $('browse').setAttribute('aria-expanded','true');
+    $('back').hidden=!['detail','same'].includes(p)&&!(p==='safety'&&s.previous==='detail');
+    $('panelTitle').textContent=t(({same:'list',browse:s.near?'nearTitle':s.view?'inView':'browse',safety:'safeTitle',insights:'national',detail:'detail'})[p]||p);
+    const top=keep?$('content').scrollTop:0;
+    $('content').innerHTML=({browse,detail,layers,safety,insights,about,same:()=>listing(s.coincident,true)})[p]();
+    $('content').scrollTop=top;
+    if(p==='detail')$('here').hidden=true;
+  }
+  function close(){
+    const was=s.pane;
+    $('drawer').hidden=true;s.pane='';s.previous='';$('site').dataset.panel='';
+    $('browse').setAttribute('aria-expanded','false');
+    if(was==='detail'||s.selected)draw();
+  }
+  function update(keep=false){
+    s.visible=activeRows();
+    if($('query').value!==s.query)$('query').value=s.query;$('clear').hidden=!s.query;
+    const scope=[s.district&&loc(s.district),s.type&&t(s.type),s.quality&&t(s.quality),s.near&&t('near')+' · '+s.radius+' km',s.view&&t('inView')].filter(Boolean);
+    $('scope').hidden=!scope.length&&!s.coverage;
+    $('scope').innerHTML=scope.length?btn('clearAll',scope.join(' · '),'chip','close'):'';
+    if(s.coverage&&s.loaded)$('scope').innerHTML+=`<div class="coverage">${badge('active',t('withData'))}${badge('empty',t('noData'))}</div>`;
+    $('legend').hidden=s.coverage&&!s.district;
+    $('legend').innerHTML=[...s.risks].map(k=>badge(k)).join('')+badge('approx')+icon('chevron');
+    if(s.pane)panel(s.pane,keep);
+    draw();
+  }
+  function locationName(r) {
+    return r.extra[s.lang]||r.title;
+  }
+  function listing(rows,full=false){
+    return rows.slice(0,full?rows.length:s.limit).map(r=>{
+      const title=locationName(r);
+      const sub=title===r.title&&r.en!==r.title?r.en:r.title;
+      const km=s.near&&r.key?' · ≈ '+R.distance(s.near,r).toFixed(1)+' km':'';
+      return `<button class="item" data-action="details" data-value="${r.index}">
+        <i class="mini ${r.risk} ${r.quality}"></i>
+        <span><strong>${esc(title)}</strong>${sub&&sub!==title?`<span>${sub===r.en?t('alias')+' · ':''}${esc(sub)}</span>`:''}
+        <small>${esc(loc(r.district))} · ${t(r.risk)}${km}</small>
+        <small>${t(r.quality)}${r.shared?' · '+t('shared'):''}${r.croc?' · '+t('croc'):''}</small></span>${icon('chevron')}</button>`;
+    }).join('');
+  }
+  function riskChecks() {
+    return `<div class="checks">${levels.map(k=>`<label><input type="checkbox" data-risk="${k}" ${s.risks.has(k)?'checked':''}>${badge(k)}</label>`).join('')}</div>`;
+  }
+  function browse(){
+    const match=R.terms(s.query,s.words);
+    const d=s.query?districts.filter(d=>match(R.sound(d.name))).slice(0,4):[];
+    const towns=s.query.length>=2?s.towns.filter(p=>match(p.hay)).sort((a,b)=>a.name.length-b.name.length).slice(0,5):[];
+    const base=s.rows.filter(r=>!s.district||r.district===s.district);
+    const held=countBy(base,'quality','review');
+    const filter=`<div class="pair"><label>${t('district')}<select id="district">${districtOpts(s.district)}</select></label>
+      <label>${t('water')}<select id="water">${typeOpts()}</select></label></div>
+      ${riskChecks()}<div class="line"><select aria-label="${t('accuracy')}" id="quality">${opt('',t('accuracy'),'')+accuracy.map(k=>opt(k,t(k),s.quality)).join('')}</select>
+      ${btn('clearAll',t('resetFilters'),'link')}</div>`;
+    return `${s.near?`<div class="segments" aria-label="${t('distance')}">${[1,5,10].map(k=>btn('radius',k+' km',k===s.radius?'on':'','',k)).join('')}</div>` : ''}
+      ${s.near||s.view?note(s.near?'nearHint':'inArea'):''}
+      ${s.query?`<details><summary>${t('filters')} · ${[...s.risks].map(t).join(', ')}</summary>${filter}</details>`:filter}
+      ${s.district&&s.loaded&&!base.length?note('noData','warning'):''}
+      ${!s.query&&!s.near&&!s.view&&held?`<div class="reviewline">${t('review')} · ${held} / ${base.length} ${btn('reviewList',t('list'),'link','chevron')}</div>`:''}
+      <div class="line"><h3>${t('list')}</h3><strong aria-live="polite">${s.loaded?s.visible.length:'—'}</strong></div>
+      ${!s.loaded?note(statusText()):!s.visible.length?note('empty'):listing(s.visible.slice(0,s.query?6:s.limit))}
+      ${d.length?`<h3>${t('districts')}</h3>${d.map(d=>btn('select',loc(d.name),'line-btn','layers',d.name)).join('')}`:''}
+      ${towns.length?`<h3>${t('places')}</h3>${towns.map(p=>btn('town',loc(p.name)+(s.lang?' · '+p.name:''),'line-btn','pin',s.towns.indexOf(p))).join('')}`:''}
+      ${s.query?listing(s.visible.slice(6,s.limit)):''}
+      ${s.visible.length>s.limit?btn('more',t('showMore'),'outline wide'):''}`;
+  }
+  function details(r){
+    if(!r)return;
+    if(s.picking){toast(t('pick'));return}
+    s.selected=r;s.previous=s.pane==='same'?'same':'browse';panel('detail');
+    if(!r.key && s.map) {
+      // Do not leave a previously selected marker behind a withheld record.
+      let districtLayer;
+      s.lines?.eachLayer(l=>{if(l.feature.properties.name===r.district)districtLayer=l});
+      if(districtLayer)fit(districtLayer.getBounds(),10);
     }
-    const now=Date.now();
-    if(now-state.nearbyLastQuery<8000){
-      showToast('Please allow a few seconds before requesting places again.');
-      return;
+    if(r.key&&s.map) {
+      const zoom=Math.max(s.map.getZoom(),r.quality==='verified'?15:12);
+      s.map.setView(latlng(r),zoom,{animate:false});
+      const shift=mobile()?[0,Math.round($('drawer').offsetHeight/2-42)]:[-Math.min(210,innerWidth*.16),0];
+      s.map.panBy(shift,{animate:false});
     }
-    state.nearbyLastQuery=now;
-    const b=[bounds.getSouth(),bounds.getWest(),bounds.getNorth(),bounds.getEast()];
-    const bbox=b.map(v=>v.toFixed(5)).join(',');
-    const key=b.map(v=>v.toFixed(3)).join(',');
-    const cached=state.nearbyCache.get(key);
-    if(cached && now-cached.at<30*60*1000) {
-      displayNearbyPlaces(cached.elements);
-      return;
-    }
-    const btn=$('#load-nearby-places');
-    state.nearbyPending=true;
-    btn.disabled=true;
-    btn.textContent='Loading reference places…';
-    $('#nearby-places-status').textContent='Checking OpenStreetMap reference places in the current small area…';
-    // Only submit a small local bounding box. No continuous query polling.
-    const query='[out:json][timeout:18];('+
-      'nwr["name"]["amenity"~"^(restaurant|cafe|fast_food|hospital|pharmacy|school|place_of_worship|fuel|police)$"]('+bbox+');'+
-      'nwr["name"]["tourism"~"^(attraction|viewpoint|museum|hotel|guest_house)$"]('+bbox+');'+
-      'nwr["name"]["shop"~"^(supermarket|convenience|mall)$"]('+bbox+');'+
-      'nwr["name"]["historic"]('+bbox+');'+
-      ');out center 170;';
-    const controller=new AbortController();
-    const abortTimer=setTimeout(()=>controller.abort(),22000);
+    draw();
+  }
+  const item=(k,v)=>v?`<div><dt>${t(k)}</dt><dd>${esc(v)}</dd></div>`:'';
+  function detail(){
+    const r=s.selected;if(!r)return note('broken');
+    const title=locationName(r);
+    const other=[...new Set([r.title,r.en,...r.extra.slice(0,3)])].filter(v=>v&&v!==title);
+    const msg=r.quality==='review'?(r.reason==='mismatch'?'mismatch':'unmapped'):'approxText';
+    return `<div class="badges">${badge(r.risk)}${badge(r.quality)}</div>
+      <h2 class="name">${esc(title)}</h2>
+      ${other.map(v=>`<p class="sub">${v===r.en?t('alias')+' · ':''}${esc(v)}</p>`).join('')}
+      <p class="geo">${icon('pin')}${esc([loc(r.district),r.ds,r.gn].filter(Boolean).join(' · '))}</p>
+      ${r.croc?note('crocText','danger'):''}
+      ${r.quality!=='verified'?note(msg,'warning'):''}
+      ${r.shared?note('same'):''}
+      <dl>${item('water',r.water||r.types.map(t).join(', ')+(!r.types.includes('other')?' · '+t('inferred'):''))}
+      ${item('hazards',r.hazard||(!r.croc?t('none'):t('croc')))}
+      ${item('year',r.year)}${item('last',r.quality==='verified'?r.verifiedOn:t('none'))}
+      ${r.quality==='verified'?item('coords',r.lat.toFixed(6)+', '+r.lng.toFixed(6)):''}
+      ${item('source',r.source)}${item('ID',r.id)}</dl>
+      ${note(r.types.includes('sea')?'seaTip':r.types.includes('river')?'riverTip':r.types.includes('tank')?'tankTip':'generalTip')}
+      <div class="actions">${r.key?btn('map',t('map'),'primary','pin'):''}
+        ${btn('safety',t('safeTitle'),'outline','buoy')}${btn('correction',t('correction'))}
+        ${r.slug?btn('share',t('share'),'outline','share')+btn('copy',t('copy'),'outline','copy')+external('https://wa.me/?text='+encodeURIComponent(shareText(r)),'WhatsApp'):''}
+        ${r.quality==='verified'&&r.slug?btn('qr',t('qr')):''}</div>`;
+  }
+  function layers(){
+    const toggle=k=>`<label class="toggle">${t(k)}<input type="checkbox" id="${k}" ${s[k==='group'?'cluster':k]?'checked':''}></label>`;
+    return `<h3>${t('background')}</h3><div class="segments">${['satellite','terrain','road'].map(k=>btn('base',t(k),s.base===k?'on':'','',k)).join('')}</div>
+      <h3>${t('filters')}</h3>${riskChecks()}
+      <label>${t('water')}<select id="water">${typeOpts()}</select></label>
+      <h3>${t('mapOptions')}</h3>${['group','coverage','croc'].map(toggle).join('')}
+      <h3>${t('accuracy')}</h3><div class="badges">${accuracy.map(k=>badge(k)).join('')}</div>
+      ${note('approxText')}${note('unmapped')}
+      ${btn('land',t('nearby'),'primary wide','layers')}${note('landNote')}
+      ${s.land.length?btn('clearLand',t('clear')):''}
+      ${btn('about',t('about'),'link wide')}`;
+  }
+  const metric=(v,label)=>`<div><strong>${v}</strong><span>${label}</span></div>`;
+  function bars(entries,denom,action=''){
+    return entries.map(([key,label,n])=>`<${action?'button':'div'} class="bar" ${action?'data-action="'+action+'" data-value="'+esc(key)+'"':''}>
+      <span>${esc(label)}</span><i><b class="${esc(key)}" style="width:${denom?n*100/denom:0}%"></b></i><strong>${n}</strong></${action?'button':'div'}>`).join('');
+  }
+  function summary(){
+    return districts.map(d=>{
+      const rows=s.rows.filter(r=>r.district===d.name);
+      return {name:d.name,total:rows.length,high:countBy(rows,'risk','high'),low:countBy(rows,'risk','low'),
+        unknown:countBy(rows,'risk','unknown'),croc:sum(rows,r=>r.croc),verified:countBy(rows,'quality','verified'),
+        approx:countBy(rows,'quality','approx'),review:countBy(rows,'quality','review'),
+        flagged:countBy(rows,'reason','mismatch'),shared:sum(rows,r=>r.shared)};
+    }).sort((a,b)=>b.total-a.total);
+  }
+  function insights(){
+    if(!s.loaded)return note(statusText());
+    const total=s.rows.length,stats=summary(),none=stats.filter(d=>!d.total);
+    const byRisk=levels.map(k=>[k,t(k),countBy(s.rows,'risk',k)]);
+    const byType=types.map(k=>[k,t(k),sum(s.rows,r=>r.types.includes(k))]).filter(v=>v[2]).sort((a,b)=>b[2]-a[2]);
+    const byDistrict=stats.filter(d=>d.total).map(d=>[d.name,loc(d.name),d.total]);
+    const crocs=stats.filter(d=>d.croc).map(d=>[d.name,loc(d.name),d.croc]);
+    const byQuality=accuracy.map(k=>[k,t(k),countBy(s.rows,'quality',k)]);
+    return `<div class="metrics">${metric(total,t('allReports'))}${metric(byDistrict.length+' / 25',t('withData'))}
+      ${metric((100*byQuality[0][2]/total).toFixed(1)+'%',t('verified'))}${metric(sum(s.rows,r=>r.croc),t('croc'))}</div>
+      ${note('statsNote')}<div class="pair">${btn('download',t('download'))}${btn('showCoverage',t('showCoverage'))}</div>
+      <h3>${t('byRisk')}</h3>${bars(byRisk,total)}
+      <h3>${t('qa')}</h3>${bars(byQuality,total)}
+      <p class="muted">${t('flagged')} · ${countBy(s.rows,'reason','mismatch')}<br>${t('shared')} · ${sum(s.rows,r=>r.shared)}</p>
+      <h3>${t('noData')}</h3><p class="muted">${none.map(d=>esc(loc(d.name))).join(', ')||'—'}</p>
+      <h3>${t('byWater')}</h3>${bars(byType,byType[0]?.[2],'type')}${note('typeNote')}
+      <h3>${t('croc')}</h3>${bars(crocs,Math.max(1,...crocs.map(a=>a[2])),'select')}
+      <h3>${t('dists')}</h3>${bars(byDistrict,byDistrict[0]?.[2],'select')}`;
+  }
+  function download(blob,name){
+    const url=URL.createObjectURL(blob),a=document.createElement('a');
+    a.href=url;a.download=name;document.body.append(a);a.click();a.remove();
+    setTimeout(()=>URL.revokeObjectURL(url),20000);
+  }
+  function downloadSummary(){
+    const keys=['district','allReports','high','low','unknown','croc','verified','approx','review','flagged','shared'];
+    const data=[keys.map(t),...summary().map(row=>[loc(row.name),...Object.values(row).slice(1)])];
+    const csv=data.map(cells=>cells.map(v=>'"'+String(v).replace(/"/g,'""')+'"').join(',')).join('\r\n');
+    download(new Blob(['\ufeff',csv],{type:'text/csv;charset=utf-8'}),'district-reports.csv');
+  }
+  function safety(){
+    return `<div class="emergency">${[['1990','ambulance'],['119','police'],['117','disaster']].map(([num,key])=>
+      `<a href="tel:${num}"><strong>${icon('phone')}${num}</strong>${t(key)}</a>`).join('')}</div>
+      <h3>${t('sos')}</h3>
+      <ol class="steps">${[['phone','call'],['buoy','throw'],['cpr','cpr'],['shield','care']].map(([ic,k],i)=>`<li><span>${icon(ic)}</span><div><b>${i+1}.</b> ${t(k)}</div></li>`).join('')}</ol>
+      <h3>${t('alerts')}</h3><div class="sources">
+      ${external('https://meteo.gov.lk/warnings',t('weather'))}
+      ${external('https://www.dmc.gov.lk/index.php?lang=en&option=com_dmcreports&view=reports',t('flood'))}
+      ${external('https://meteo.gov.lk/marine',t('marine'))}</div>
+      <h3>${t('prevent')}</h3>${note('generalTip')}
+      ${['sea','river','tank'].map(k=>`<h4>${t(k)}</h4><p>${t(k+'Tip')}</p>`).join('')}
+      <h3>${t('source')}</h3><div class="sources">${external('https://www.1990.lk/faq/','1990 Suwa Seriya')}${external('https://police.lk/police-emergency/?lang=en','Sri Lanka Police')}
+      ${external('https://www.dmc.gov.lk/index.php?id=1&lang=en&option=com_contact&view=contact','DMC')}
+      ${external('https://www.resus.org.uk/professional-library/2025-resuscitation-guidelines/first-aid-guidelines','Resuscitation Council UK')}
+      ${external('https://cpr.heart.org/en/-/media/CPR-Files/CPR-Guidelines-Files/Highlights/2024_Drowning/Hghlghts_2024GLFU_Drowning_240927.pdf','American Heart Association')}
+      ${external('https://www.redcross.org.uk/first-aid/learn-first-aid/drowning','British Red Cross')}
+      ${external('https://rnli.org/water-safety/know-the-risks/rip-currents','RNLI')}
+      ${external('https://www.redcross.org/get-help/how-to-prepare-for-emergencies/types-of-emergencies/water-safety/lake-river-safety.html','American Red Cross')}</div>`;
+  }
+  function about(){
+    return `<img class="banner" src="./logo.png" alt="${t('ministry')}"><h3>${t('agency')}</h3>${note('mapNotes')}${note('cautionLong','warning')}
+      ${note('typeNote')}${note('approxText')}<p>${esc($('stamp').textContent)}</p>
+      <div class="sources">${external('https://ncd.health.gov.lk/',t('ministry'))}
+      ${external('./data/ATTRIBUTION.txt',t('districts')+' · HDX / Nuwan I. Senaratna')}
+      ${external('./data/PLACE_NAMES_LICENSE.txt',t('places')+' · SKIDDOW')}
+      ${external('https://www.openstreetmap.org/copyright','OpenStreetMap')}</div>`;
+  }
+  function reportUrl(r){
+    const u=new URL(location.href);u.hash='report='+encodeURIComponent(r.slug);u.search='';return u.href;
+  }
+  function shareText(r){
+    return [t('title'),locationName(r)+' · '+loc(r.district),t(r.risk)+' · '+t(r.quality),t('caution'),reportUrl(r)].join('\n');
+  }
+  function followLink(){
+    if(!location.hash.startsWith('#report='))return;
+    const id=new URLSearchParams(location.hash.slice(1)).get('report');
+    const r=s.rows.find(x=>x.slug&&x.slug===id);
+    if(r){clearFilters();s.risks.add(r.risk);update();details(r)}
+    else toast(t('broken'));
+  }
+  async function copy(text){
+    try{await navigator.clipboard.writeText(text);if($('reporting').open)$('formStatus').textContent=t('copied');else toast(t('copied'))}
+    catch{window.prompt(t('copy'),text)}
+  }
+  async function share(r){
+    if(!navigator.share)return copy(shareText(r));
+    try{await navigator.share({text:shareText(r)})}
+    catch(e){if(e.name!=='AbortError')copy(shareText(r))}
+  }
+  async function qr(r) {
+    if(!r?.slug||r.quality!=='verified')return;
     try{
-      const res=await fetch('https://overpass-api.de/api/interpreter',{
-        method:'POST',
-        headers:{'Content-Type':'application/x-www-form-urlencoded;charset=UTF-8'},
-        body:new URLSearchParams({data:query}),
-        signal:controller.signal
+      if(!window.qrcode)await new Promise((resolve,reject)=>{
+        const script=document.createElement('script');script.src='./vendor/qrcode.js';script.onload=resolve;script.onerror=reject;
+        document.head.appendChild(script);
       });
-      if(!res.ok)throw Error('OpenStreetMap place service HTTP '+res.status);
+      const code=window.qrcode(0,'M');code.addData(reportUrl(r));code.make();
+      const svg=code.createSvgTag(8,32);
+      download(new Blob([svg],{type:'image/svg+xml'}),'risk-'+r.slug.replace(/[^a-zA-Z0-9_-]/g,'')+'.svg');
+    }catch{toast(t('error'))}
+  }
+
+  // User-initiated, small-area OpenStreetMap references. Never pass a report or GPS identity.
+  const credit='© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
+  const cache=new Map();
+  let lastRequest=0;
+  function clearLand(){
+    if(s.land.length)s.map.attributionControl.removeAttribution(credit);
+    s.land=[];s.landLayer?.clearLayers();
+  }
+  function showLand(elements){
+    clearLand();const used=new Set();
+    const lang=['en','si','ta'][s.lang];
+    for(const e of elements){
+      const p=e.center||e,tag=e.tags||{},name=tag['name:'+lang]||tag.name;
+      if(!name||!R.inSriLanka(p.lat,p.lon)||used.has(name)||used.size>=85)continue;
+      used.add(name);
+      const glyph=tag.bridge?'↔':tag.waterway?'≈':tag.highway?'↗':tag.amenity==='hospital'?'✚':
+        ['restaurant','cafe','fast_food'].includes(tag.amenity)?'🍴':tag.tourism?'★':'◆';
+      const ref=L.divIcon({className:'poi',html:esc(glyph),iconSize:[24,24]});
+      const link='https://www.google.com/maps/search/?api=1&query='+p.lat+','+p.lon;
+      const m=L.marker([p.lat,p.lon],{icon:ref,pane:'landmarks',title:name})
+        .bindPopup(`<b>${esc(name)}</b><p>${t('landmark')}</p>${external(link,'Google Maps')}`)
+        .bindTooltip(esc(name)).addTo(s.landLayer);
+      if((tag.bridge||tag.highway||tag.waterway)&&s.land.length<9)m.openTooltip();
+      s.land.push(m);
+    }
+    if(s.land.length){s.map.attributionControl.addAttribution(credit);toast(s.land.length+' · '+t('landmark'))}
+    else toast(t('landFail'));
+  }
+  async function landmarks(){
+    if(!s.map||s.busy)return;
+    const map=s.map;
+    if(map.getZoom()<15){map.setZoom(15,{animate:false})}
+    while(map.getZoom()<18&&map.getBounds().getEast()-map.getBounds().getWest()>.10)map.zoomIn(1,{animate:false});
+    const b=map.getBounds(),box=[b.getSouth(),b.getWest(),b.getNorth(),b.getEast()].map(n=>n.toFixed(5)).join(',');
+    if(cache.has(box)){close();showLand(cache.get(box));return}
+    if(Date.now()-lastRequest<8000){toast(t('landFail'));return}
+    s.busy=true;lastRequest=Date.now();close();toast(t('loading'));
+    const query='[out:json][timeout:18];('+
+      'way["name"]["highway"~"^(primary|secondary|trunk|tertiary|residential)$"]('+box+');'+
+      'nwr["name"]["bridge"]('+box+');nwr["name"]["waterway"]('+box+');'+
+      'nwr["name"]["amenity"~"^(restaurant|cafe|fast_food|hospital|pharmacy|school|place_of_worship|fuel|police)$"]('+box+');'+
+      'nwr["name"]["tourism"~"^(attraction|viewpoint|museum|hotel|guest_house)$"]('+box+');'+
+      'nwr["name"]["shop"~"^(supermarket|convenience|mall)$"]('+box+');nwr["name"]["historic"]('+box+'););out center 250;';
+    const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),21500);
+    try{
+      const res=await fetch('https://overpass-api.de/api/interpreter',{method:'POST',body:new URLSearchParams({data:query}),signal:ac.signal});
+      if(!res.ok)throw Error();
       const data=await res.json();
-      if(!Array.isArray(data.elements))throw Error('Unexpected response');
-      state.nearbyCache.set(key,{at:now,elements:data.elements});
-      displayNearbyPlaces(data.elements);
-    }catch(error){
-      console.warn('Nearby reference places are unavailable:',error);
-      $('#nearby-places-status').textContent='Nearby places could not be loaded. Road view and Google Maps remain available.';
-      showToast('Place lookup unavailable. Try Road view or the Google Maps reference.');
-    }finally{
-      clearTimeout(abortTimer);
-      state.nearbyPending=false;
-      btn.disabled=false;
-      btn.textContent='Load nearby restaurants & landmarks';
+      if(!Array.isArray(data.elements))throw Error();
+      const elements=data.elements.sort((a,b)=>+(!!(b.tags?.bridge||b.tags?.waterway))- +(!!(a.tags?.bridge||a.tags?.waterway)));
+      if(cache.size>=10)cache.delete(cache.keys().next().value);
+      cache.set(box,elements);if(map.getBounds().intersects(b))showLand(elements);
+    }catch{toast(t('landFail'))}finally{s.busy=false;clearTimeout(timer)}
+  }
+  function report(r=null){
+    close();s.geoRequest++;s.report=r;s.point=null;
+    $('form').reset();$('rname').value=r?locationName(r).slice(0,180):'';
+    $('formTitle').textContent=t(r?'correction':'report');
+    $('rdistrict').value=r?.district||s.district;
+    $('rtype').value=r?'Correction':'New location';$('rtype').disabled=!!r;
+    $('rwater').value=r?.water||'';
+    $('rcoords').textContent=t('noPin');$('formStatus').textContent='';
+    if(r?.quality==='verified')setPoint(r);
+    $('send').disabled=!cfg.publicReporting?.formUrl;
+    $('reporting').showModal();
+  }
+  function setPoint(p){
+    s.point={lat:p.lat,lng:p.lng};
+    $('rcoords').textContent=p.lat.toFixed(6)+', '+p.lng.toFixed(6);
+  }
+  function startPick(){
+    if(!s.map){$('formStatus').textContent=t('mapFail');return}
+    s.geoRequest++;s.picking=true;$('reporting').close();$('site').classList.add('picking');
+    $('pickbar').hidden=false;$('here').hidden=true;
+    const name=$('rdistrict').value;
+    if(name&&!s.point&&R.areaAt(s.map.getCenter(),s.areas)!==name)s.lines?.eachLayer(l=>{if(l.feature.properties.name===name)fit(l.getBounds(),13)});
+    if(s.point){
+      s.map.setView(latlng(s.point),16);
+      s.draft=L.circleMarker(latlng(s.point),{radius:9,color:'white',fillColor:'#224aca',fillOpacity:1,interactive:false}).addTo(s.map);
     }
   }
-
-  function reportingConfig() { return config.publicReporting || {}; }
-  function canOpenForm() {
-    const r = reportingConfig(); const entries = r.entryIds || {};
-    return Boolean(r.formUrl && ['locationName','district','coordinates','description','reportType'].every(k => /^entry\.\d+$/.test(str(entries[k]))));
+  function finishPick(point){
+    close();
+    if(point)setPoint(point);
+    s.draft?.remove();s.picking=false;$('site').classList.remove('picking');$('pickbar').hidden=true;
+    $('formStatus').textContent='';$('reporting').showModal();
   }
-  function updateReportAvailability() {
-    const enabled = canOpenForm();
-    $('#submit-report').disabled = !enabled;
-    $('#submit-report').title = enabled ? 'Open private Google Form with these details prefilled' : 'Public reporting destination not connected yet';
-    $('#report-form-note').textContent = enabled ? 'Continue to the Ministry reporting form to review and submit your suggestion. It will not appear on the map until approved.' : 'Public reporting intake is not connected yet. You can prepare and copy the report details; no submission is sent until an official review form is linked.';
+  function fields(){
+    return {locationName:$('rname').value.trim(),district:$('rdistrict').value,waterbody:$('rwater').value,
+      reportType:$('rtype').value,description:$('rnotes').value.trim(),locationId:s.report?.id||'',
+      coordinates:s.point?$('rcoords').textContent:''};
   }
-  function startReport(row = null) {
-    closePopovers();
-    state.reportLocationId = row ? row.id : '';
-    $('#report-name').value = row?.name || '';
-    $('#report-district').value = row?.district || state.district || '';
-    $('#report-waterbody').value = row?.waterbody && [...$('#report-waterbody').options].some(o=>o.value===row.waterbody) ? row.waterbody : '';
-    $('#report-type').value = row ? 'Correction' : 'New location';
-    $('#report-description').value = '';
-    state.reportPoint = null;
-    if (state.reportPin && state.mapReady) {state.map.removeLayer(state.reportPin);state.reportPin=null;}
-    if (row && row.lat !== null) setReportPoint(row.lat,row.lng);
-    $('#report-title').textContent = row ? 'Suggest a location correction' : 'Report a risk location';
-    $('#report-intro').textContent = row ? 'Suggest a correction to this reported site. Your request will require review.' : 'Suggest a location that may need review. Reports do not appear on the official map automatically.';
-    updateReportAvailability();
-    $('#report-overlay').hidden = false;
-    setPanel(false);
-    $('#report-name').focus();
-  }
-  function closeReport() {
-    if (state.picking) cancelPicking();
-    $('#report-overlay').hidden = true;
-    // A draft marker is never left on the public map after the draft is closed.
-    if (state.reportPin && state.mapReady) state.map.removeLayer(state.reportPin);
-    state.reportPin = null; state.reportPoint = null;
-  }
-  function setReportPoint(lat,lng) {
-    if (!Number.isFinite(lat) || !Number.isFinite(lng)) return;
-    state.reportPoint = {lat,lng};
-    $('#report-coordinates').textContent = `${lat.toFixed(6)}, ${lng.toFixed(6)} · Tap Place pin to adjust`;
-    if (state.mapReady) {
-      if (state.reportPin) state.map.removeLayer(state.reportPin);
-      state.reportPin = window.L.marker([lat,lng],{draggable:true,title:'Suggested reporting location'}).addTo(state.map);
-      state.reportPin.on('dragend',ev=>setReportPoint(ev.target.getLatLng().lat,ev.target.getLatLng().lng));
+  function send(ev){
+    ev.preventDefault();
+    const data=fields(),p=s.point,actual=p&&R.areaAt(p,s.areas);
+    if(!p||!R.inSriLanka(p.lat,p.lng)||!data.locationName||!data.description||!data.district||(actual&&actual!==data.district)){
+      $('formStatus').textContent=t('check');return
     }
+    const c=cfg.publicReporting,u=new URL(c.formUrl);
+    for(const [k,v] of Object.entries(data))if(v&&c.entryIds[k])u.searchParams.set(c.entryIds[k],v);
+    u.searchParams.set('usp','pp_url');window.open(u.href,'_blank','noopener,noreferrer');
+    $('formStatus').textContent=t('submitNote');
   }
-  function chooseMapPoint() {
-    if (!state.mapReady) {showToast('The map has not loaded. Try again once it is available.');return;}
-    state.picking = true; $('#report-overlay').hidden = true; $('#map-pick-notice').hidden = false;
-    state.map.getContainer().style.cursor = 'crosshair';
-    setPanel(false);
+  function resizeMap(){
+    requestAnimationFrame(()=>{s.map?.invalidateSize({animate:false});draw()});
   }
-  function finishPicking() {
-    state.picking = false; $('#map-pick-notice').hidden = true; $('#report-overlay').hidden = false;
-    if (state.mapReady) state.map.getContainer().style.cursor = '';
+  function focus(active){
+    s.focus=active;$('site').classList.toggle('focus',active);
+    $('focus').dataset.label=active?'exit':'focus';
+    $('focus').title=t($('focus').dataset.label);$('focus').setAttribute('aria-label',$('focus').title);
+    if(active&&!document.fullscreenElement)$('site').requestFullscreen?.().catch(()=>{});
+    if(!active&&document.fullscreenElement)document.exitFullscreen().catch(()=>{});
+    resizeMap();
   }
-  function cancelPicking() {
-    state.picking = false; $('#map-pick-notice').hidden = true; $('#report-overlay').hidden = false;
-    if (state.mapReady) state.map.getContainer().style.cursor = '';
+  function dragHandle(){
+    let start;
+    const handle=$('handle'),drawer=$('drawer');
+    handle.onpointerdown=e=>{
+      start={y:e.clientY,h:drawer.clientHeight};
+      handle.setPointerCapture(e.pointerId);
+    };
+    handle.onpointermove=e=>{
+      if(!start||!handle.hasPointerCapture(e.pointerId))return;
+      const h=start.h+start.y-e.clientY;
+      drawer.style.setProperty('--sheet',Math.max(145,h)+'px');
+    };
+    handle.onpointerup=e=>{
+      if(!start)return;
+      if(start.h+start.y-e.clientY<120)close();
+      else if(Math.abs(start.y-e.clientY)<5)handle.onclick();
+      start=null;
+    };
+    handle.onpointercancel=()=>start=null;
+    const toggle=()=>drawer.style.setProperty('--sheet',drawer.clientHeight>innerHeight*.52?'32dvh':'77dvh');
+    handle.onclick=e=>{if(!e||!e.detail)toggle()};
   }
-  function getReport() {
-    const name=str($('#report-name').value),district=$('#report-district').value,notes=str($('#report-description').value),type=$('#report-type').value;
-    return {name,district,notes,type,waterbody:$('#report-waterbody').value,coords:state.reportPoint?`${state.reportPoint.lat.toFixed(6)}, ${state.reportPoint.lng.toFixed(6)}`:'',locationId:state.reportLocationId};
-  }
-  function validateReport(report) {
-    if (!report.name || !report.district || !report.notes) {showToast('Enter a location name, district and description first.');return false;}
-    if (!report.coords) {showToast('Place a pin on the map or use GPS before continuing.');return false;}
-    if (!state.reportPoint || state.reportPoint.lat < 5.7 || state.reportPoint.lat > 10.1 || state.reportPoint.lng < 79.3 || state.reportPoint.lng > 82.2) {
-      showToast('Choose a location within Sri Lanka before continuing.');return false;
-    }
-    return true;
-  }
-  function reportText(r) {
-    return `Drowning-risk map submission draft\nReport type: ${r.type}\nLocation: ${r.name}\nDistrict: ${r.district}\nWater body: ${r.waterbody || 'Not specified'}\nCoordinates: ${r.coords || 'Not selected'}\nExisting record ID: ${r.locationId || 'Not applicable'}\nDescription: ${r.notes}`;
-  }
-  async function copyReport() {
-    const r=getReport();
-    try {await navigator.clipboard.writeText(reportText(r));showToast('Report details copied. No report has been submitted.');}
-    catch(error) {console.warn(error);showToast('Copy unavailable. Select and copy the report fields manually.');}
-  }
-  function sendToForm() {
-    const r=getReport(); if (!validateReport(r) || !canOpenForm()) return;
-    const cfg=reportingConfig(); const ids=cfg.entryIds; const url=new URL(cfg.formUrl);
-    const values={locationName:r.name,district:r.district,coordinates:r.coords,description:r.notes,reportType:r.type,waterbody:r.waterbody,locationId:r.locationId};
-    for (const [key,value] of Object.entries(values)) if (ids[key] && value) url.searchParams.set(ids[key],value);
-    url.searchParams.set('usp','pp_url');
-    window.open(url.toString(),'_blank','noopener,noreferrer');
-    showToast('The private reporting form has opened. Remember to press Submit there.');
-  }
-
-  function setupEvents() {
-    $('#toggle-panel').addEventListener('click',()=>setPanel(!state.panelOpen,'browse'));
-    $('#close-panel').addEventListener('click',()=>setPanel(false));
-    $('#drawer-scrim').addEventListener('click',()=>setPanel(false));
-    $('#back-to-browse').addEventListener('click',()=>setPanel(true,'browse'));
-    $('#back-from-about').addEventListener('click',()=>setPanel(true,'browse'));
-    $('#header-about').addEventListener('click',()=>{closePopovers();setPanel(true,'about');});
-    $('#layers-toggle').addEventListener('click',()=>togglePopover('#layer-popover','#layers-toggle'));
-    document.querySelectorAll('input[name="basemap"]').forEach(input => input.addEventListener('change', () => {
-      if (input.checked) setMapBackground(input.value);
-    }));
-    $('#stats-toggle').addEventListener('click',()=>togglePopover('#stats-popover','#stats-toggle'));
-    $('#load-nearby-places').addEventListener('click',loadNearbyPlaces);
-    $('#pick-nearby-places').addEventListener('click',loadNearbyPlaces);
-    $('#pick-open-google-maps').addEventListener('click',openGoogleMapsAtCenter);
-    $$('[data-hide-popover]').forEach(el=>el.addEventListener('click',closePopovers));
-    $('#reset-view').addEventListener('click',()=>{chooseDistrict('');resetSearch();setPanel(false);});
-    $('#locate-me').addEventListener('click',()=>locateUser(false));
-    $('#district-select').addEventListener('change',ev=>chooseDistrict(ev.target.value));
-    $('#filter-high').addEventListener('change',ev=>toggleRisk('high',ev.target.checked));
-    $('#filter-low').addEventListener('change',ev=>toggleRisk('low',ev.target.checked));
-    $('#filter-unknown').addEventListener('change',ev=>toggleRisk('unknown',ev.target.checked));
-    $('#filter-croc').addEventListener('change',ev=>toggleRisk('crocodile',ev.target.checked));
-    $('#map-search').addEventListener('input',ev=>{
-      state.search = ev.target.value.trim().toLocaleLowerCase();state.shown=50;
-      $('#clear-search').hidden = !state.search;
-      renderLocations();renderMarkers();
-      showDistrictSearch(state.search);
-      showTownSearch(state.search);
-      if (state.search) setPanel(true,'browse');
+  function wire(){
+    const on=(k,fn)=>$(k).addEventListener('click',fn);
+    const toggle=p=>{if(s.pane===p)close();else {s.previous='';panel(p)}};
+    ['about','layers','browse','insights'].forEach(k=>on(k,()=>toggle(k)));
+    on('help',()=>{s.previous=s.pane;panel('safety')});
+    on('filters',()=>{panel('browse');$('content').querySelector('details')?.setAttribute('open','')});
+    on('near',()=>locate());on('here',inView);on('close',close);
+    on('legend',()=>toggle('layers'));
+    on('reset',()=>{s.geoRequest++;clearFilters();clearLand();close();update();nationalView()});
+    on('focus',()=>focus(!s.focus));
+    on('zoom',()=>s.map?.zoomIn(1));on('zoomOut',()=>s.map?.zoomOut(1));
+    on('report',()=>report());on('cancelReport',()=>$('reporting').close());
+    on('rpin',startPick);on('rgps',()=>locate(true));
+    on('cancel',()=>finishPick());on('landmarks',landmarks);
+    on('pick-style',()=>changeBase(s.base==='road'?'satellite':'road'));
+    on('google',()=>{
+      const c=s.map.getCenter();
+      window.open('https://www.google.com/maps/@?api=1&map_action=map&center='+c.lat.toFixed(6)+','+c.lng.toFixed(6)+'&zoom='+Math.round(s.map.getZoom()),'_blank','noopener,noreferrer');
     });
-    $('#map-search').addEventListener('keydown',ev=>{if(ev.key==='Enter' && state.search){setPanel(true,'browse');ev.preventDefault();}});
-    $('#clear-search').addEventListener('click',()=>{resetSearch();$('#map-search').focus();});
-    $('#show-more').addEventListener('click',()=>{state.shown+=50;renderLocations();showDistrictSearch(state.search);showTownSearch(state.search);});
-    $$('[data-start-report]').forEach(btn=>btn.addEventListener('click',()=>startReport()));
-    $('#close-report').addEventListener('click',closeReport);
-    $('#report-overlay').addEventListener('click',ev=>{if(ev.target.id==='report-overlay')closeReport();});
-    $('#choose-map-point').addEventListener('click',chooseMapPoint);
-    $('#cancel-picking').addEventListener('click',cancelPicking);
-    $('#pick-map-style').addEventListener('click',() => {
-      setMapBackground(state.activeBasemap === 'road' ? 'satellite' : 'road');
-    });
-    $('#report-use-location').addEventListener('click',()=>locateUser(true));
-    $('#copy-report').addEventListener('click',copyReport);
-    $('#submit-report').addEventListener('click',sendToForm);
-    document.addEventListener('keydown',ev=>{
-      if (ev.key==='Escape') { if (state.picking) cancelPicking(); else if (!$('#report-overlay').hidden) closeReport(); else {closePopovers();setPanel(false);} }
-      if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase()==='k') { ev.preventDefault();$('#map-search').focus(); }
-    });
-    window.addEventListener('resize',()=>state.map?.invalidateSize());
-    document.addEventListener('visibilitychange',()=>{if(!document.hidden && state.mapReady)state.map.invalidateSize();});
-  }
-  function setupDistricts() {
-    for (const d of districts) {
-      for (const selector of ['#district-select','#report-district']) {
-        const opt=document.createElement('option');opt.value=d.name;opt.textContent=d.name;$(selector).append(opt);
+    on('copyDraft',()=>copy(Object.values(fields()).filter(Boolean).join('\n')));
+    $('form').onsubmit=send;
+    $('reporting').onclose=()=>s.geoRequest++;
+    $('lang').onchange=e=>{
+      s.lang=e.target.selectedIndex;try{localStorage.setItem('waterLang',e.target.value)}catch{}
+      translate();
+    };
+    $('query').oninput=e=>{
+      s.query=e.target.value;s.limit=50;if(s.coverage){s.coverage=false;drawBoundaries()}
+      // A typed name searches all classes by default, even if the map opened on high risk.
+      if(s.query&&!s.typing) {s.risks=new Set(levels);s.typing=true}
+      if(!s.query)s.typing=false;
+      s.pane='browse';update();
+    };
+    $('query').onfocus=()=>{if(!s.pane)panel('browse')};
+    $('query').onkeydown=e=>{if(e.key==='Enter'){e.target.blur();panel('browse')}};
+    on('clear',()=>{s.query='';s.typing=false;s.limit=50;s.pane='browse';update();$('query').focus()});
+    $('content').onchange=e=>{
+      const el=e.target;
+      if(el.dataset.risk){
+        if(el.checked)s.risks.add(el.dataset.risk);else s.risks.delete(el.dataset.risk);
+        if(!s.risks.size){s.risks.add(el.dataset.risk);el.checked=true;return}
+      }else if(el.id==='district'){districtSelect(el.value);return}
+      else if(el.id==='water')s.type=el.value;
+      else if(el.id==='quality')s.quality=el.value;
+      else if(el.id==='group')s.cluster=el.checked;
+      else if(el.id==='coverage'){s.coverage=el.checked;drawBoundaries()}
+      else if(el.id==='croc')s.croc=el.checked;
+      else return;
+      s.limit=50;
+      const opened=$('content').querySelector('details')?.open;
+      update(true);if(opened)$('content').querySelector('details')?.setAttribute('open','');
+    };
+    $('site').addEventListener('click',ev=>{
+      const el=ev.target.closest('[data-action]');if(!el)return;
+      const v=el.dataset.value,r=s.selected;
+      switch(el.dataset.action){
+        case 'retry': load(true);break;
+        case 'back':panel(s.pane==='safety'&&r?'detail':s.pane==='detail'&&s.previous==='same'?'same':'browse');draw();break;
+        case 'details':details(s.rows[+v]);break;
+        case 'map':close();if(r?.key)s.map?.setView(latlng(r),r.quality==='verified'?16:13);break;
+        case 'safety':s.previous=s.pane;panel('safety');break;
+        case 'correction':report(r);break;
+        case 'share':share(r);break;
+        case 'copy':copy(reportUrl(r));break;
+        case 'qr':qr(r);break;
+        case 'select':if(s.pane==='insights')clearFilters(true);districtSelect(v);if(mobile()&&!s.picking)panel('browse');else if(s.picking)close();break;
+        case 'town':{
+          const p=s.towns[+v];clearFilters(true);close();update();s.map?.setView(latlng(p),14);toast(t('placeHint'));break;
+        }
+        case 'type':clearFilters(true);s.type=v;panel('browse');update();nationalView();break;
+        case 'reviewList':s.risks=new Set(levels);s.type='';s.quality='review';s.limit=50;update();break;
+        case 'clearAll':clearFilters(true);update();break;
+        case 'radius':radius(+v);break;
+        case 'more':s.limit+=50;panel('browse',true);break;
+        case 'showCoverage':clearFilters(true);s.coverage=true;close();drawBoundaries();nationalView();update();break;
+        case 'download':downloadSummary();break;
+        case 'about':panel('about');break;
+        case 'land':landmarks();break;
+        case 'clearLand':clearLand();panel('layers',true);break;
+        case 'base':changeBase(v);panel('layers',true);break;
       }
-    }
+    });
+    document.addEventListener('keydown',e=>{
+      if($('reporting').open)return;
+      if(e.key==='Escape'){
+        if(s.picking)finishPick();else if(s.pane)close();else if(s.focus)focus(false);
+      }else if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='k'){e.preventDefault();$('query').focus()}
+    });
+    document.addEventListener('fullscreenchange',()=>{if(!document.fullscreenElement&&s.focus)focus(false);resizeMap()});
+    window.addEventListener('resize',resizeMap);
+    window.addEventListener('hashchange',followLink);
+    dragHandle();
   }
-  function init() {
-    setupDistricts();setupEvents();initMap();updateReportAvailability();loadLocations();
-    if (config.dataMode === 'googleSheetsCsv' && Number(config.refreshIntervalMs) >= 60000)
-      setInterval(loadLocations, Number(config.refreshIntervalMs));
+  function init(){
+    try{s.lang=Math.max(0,['en','si','ta'].indexOf(localStorage.getItem('waterLang')))}catch{}
+    wire();translate();initMap();load(true);
+    if(cfg.dataMode==='googleSheetsCsv'&&cfg.refreshIntervalMs>=60000)setInterval(()=>load(!s.checked),cfg.refreshIntervalMs);
   }
   document.addEventListener('DOMContentLoaded',init);
 })();

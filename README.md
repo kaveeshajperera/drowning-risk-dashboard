@@ -1,3 +1,17 @@
+# National Drowning Risk Mapping Dashboard · Sri Lanka
+
+[Open the dashboard](https://kaveeshajperera.github.io/drowning-risk-dashboard/) · [Current map rules, data fields and release checks](setup/PUBLIC-MAP.md)
+
+The public dashboard reads the configured CSV. It supports trilingual search, local district checks, nearby and area searches, location reports, district summaries, safety guidance and official advisory links. The public reporting form opens separately for review. Emergency information is available without GPS or a successful data refresh.
+
+Run `node tests/risk.cjs` to test the screening and search logic. Use a static HTTP server from the repository root to preview the pages.
+
+---
+
+## Archived prototype instructions
+
+The original v2 instructions below describe the initial empty prototype. For the deployed application use the maintenance guide above.
+
 # National Drowning Risk Mapping Dashboard — Prototype v2 — Royal Blue & Silver Grey
 
 A VS Code–ready, static website prototype for the Injury Prevention & Control Unit, Directorate of Non-Communicable Diseases, Ministry of Health, Sri Lanka.

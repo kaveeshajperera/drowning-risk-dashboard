@@ -33,14 +33,13 @@
     .leaflet-control-attribution{background:rgba(255,255,255,.8);padding:0 5px;font-size:10px}
     .leaflet-control-zoom a{display:block;text-align:center;width:30px;height:30px;line-height:30px;text-decoration:none;background:#fff;color:#243B83}
   </style>
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.css" />
-  <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/MarkerCluster.Default.css" />
-  <link rel="stylesheet" href="./styles.css" />
+  <link rel="stylesheet" href="./styles.css?v=9" />
   <script defer src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
-  <script defer src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.markercluster/1.5.3/leaflet.markercluster.js"></script>
   <script defer src="./config.js"></script>
   <script defer src="./districts.js"></script>
-  <script defer src="./app.js"></script>
+  <script defer src="./risk.js?v=9"></script>
+  <script defer src="./language.js?v=9"></script>
+  <script defer src="./app.js?v=9"></script>
 </head>
 <body>
   <svg class="svg-icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -62,149 +61,95 @@
     <symbol id="ic-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2"/><path d="M16 8V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2h2"/></symbol>
     <symbol id="ic-chevron" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
     <symbol id="ic-shield" viewBox="0 0 24 24"><path d="m12 2 8 4v6c0 5-3 8-8 10-5-2-8-5-8-10V6z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="ic-phone" viewBox="0 0 24 24"><path d="M5 3h4l2 5-3 2c1 3 3 5 6 6l2-3 5 2v4q0 2-2 2C10 21 3 14 3 5q0-2 2-2Z"/></symbol>
+    <symbol id="ic-expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="ic-buoy" viewBox="0 0 24 24"><circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="4"/><path d="m5 5 4 4m6 6 4 4M5 19l4-4m6-6 4-4"/></symbol>
+    <symbol id="ic-cpr" viewBox="0 0 24 24"><path d="M12 21C7 17 2 13 2 8a5 5 0 0 1 10-1A5 5 0 0 1 22 8c0 5-5 9-10 13Z"/><path d="M5 12h4l2-3 2 6 2-3h4"/></symbol>
+    <symbol id="ic-share" viewBox="0 0 24 24"><circle cx="18" cy="5" r="3"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="19" r="3"/><path d="m9 11 6-5m0 12-6-5"/></symbol>
   </svg>
 
   <div class="site" id="site">
     <header class="site-header">
-      <div class="identity" aria-label="Ministry of Health, Sri Lanka">
-        <div class="identity-mark"><svg class="icon"><use href="#ic-waves"/></svg></div>
+      <div class="identity">
+        <div class="crest"></div>
         <div class="identity-text">
-          <span class="identity-kicker">MINISTRY OF HEALTH · SRI LANKA</span>
-          <h1>National Drowning Risk Mapping Dashboard</h1>
-          <span class="identity-subtitle">Injury Prevention &amp; Control Unit · Directorate of NCDs</span>
+          <span class="identity-kicker" data-t="ministry"></span>
+          <h1 data-t="title">National Drowning Risk Mapping Dashboard</h1>
+          <span class="identity-subtitle" data-t="agency"></span>
         </div>
       </div>
-      <div class="header-actions">
-        <span class="connection-status" id="connection-status" role="status"><span class="live-dot"></span><span id="connection-text">Connecting data</span></span>
-        <button class="header-link" type="button" id="header-about"><svg class="icon"><use href="#ic-info"/></svg><span>About</span></button>
-      </div>
+      <nav>
+        <button id="about" data-label="about"><svg class="icon"><use href="#ic-info"/></svg><span data-t="about"></span></button>
+        <select id="lang" data-label="language"><option value="en">English</option><option value="si">සිංහල</option><option value="ta">தமிழ்</option></select>
+        <button class="sos" id="help" data-label="help"><svg class="icon"><use href="#ic-phone"/></svg><span data-t="help"></span></button>
+      </nav>
     </header>
-
-    <main class="map-viewport" id="map-viewport">
-      <div id="risk-map" role="region" aria-label="Interactive map of Sri Lanka showing reported drowning risk locations"></div>
-      <div class="map-veil" id="map-veil" role="status"><span class="spinner"></span><strong>Preparing the risk map</strong><small>Connecting to map services…</small></div>
-
-      <div class="map-searchbar">
-        <button type="button" id="toggle-panel" class="map-tool menu-control" aria-label="Open locations panel" aria-expanded="false" aria-controls="info-panel"><svg class="icon"><use href="#ic-menu"/></svg></button>
-        <label class="map-search" for="map-search"><svg class="icon"><use href="#ic-search"/></svg><input id="map-search" type="search" autocomplete="off" placeholder="Search town, village or risk location…" aria-label="Search towns, villages, districts and risk sites"/><span class="search-shortcut" aria-hidden="true">⌘ K</span></label>
-        <button type="button" id="clear-search" class="map-tool clear-search" aria-label="Clear search" hidden><svg class="icon"><use href="#ic-close"/></svg></button>
-      </div>
-
-      <div class="map-quicktools" aria-label="Map tools">
-        <button class="map-tool labelled-tool" type="button" id="layers-toggle" aria-expanded="false" aria-controls="layer-popover"><svg class="icon"><use href="#ic-layers"/></svg><span>Layers</span></button>
-        <button class="map-tool labelled-tool" type="button" id="stats-toggle" aria-expanded="false" aria-controls="stats-popover"><svg class="icon"><use href="#ic-chart"/></svg><span>Overview</span></button>
-      </div>
-
-      <section class="floating-popover" id="layer-popover" aria-label="Map layers" hidden>
-        <div class="popover-heading"><strong>Map layers</strong><button class="quiet-icon" type="button" data-hide-popover aria-label="Close layers"><svg class="icon"><use href="#ic-close"/></svg></button></div>
-        <div class="basemap-heading">Map background</div>
-        <div class="basemap-options" role="group" aria-label="Choose map background">
-          <label class="basemap-option"><input type="radio" name="basemap" value="satellite" checked/><span>Satellite + names</span></label>
-          <label class="basemap-option"><input type="radio" name="basemap" value="terrain"/><span>Terrain</span></label>
-          <label class="basemap-option"><input type="radio" name="basemap" value="road"/><span>Road</span></label>
+    <main class="map-viewport">
+      <div id="risk-map" role="region" data-label="title"></div>
+      <div class="top-tools">
+        <div class="searchbox">
+          <button id="browse" data-label="browse" aria-controls="drawer" aria-expanded="false"><svg class="icon"><use href="#ic-menu"/></svg></button>
+          <svg class="icon"><use href="#ic-search"/></svg>
+          <input id="query" type="search" autocomplete="off" data-label="search" maxlength="100">
+          <button id="clear" data-label="clear" hidden><svg class="icon"><use href="#ic-close"/></svg></button>
+          <button id="filters" data-label="filters"><svg class="icon"><use href="#ic-filter"/></svg></button>
         </div>
-        <div class="basemap-divider"></div>
-        <label class="switch-row"><span><i class="swatch high"></i> Reported high-risk</span><input type="checkbox" id="filter-high" checked/></label>
-        <label class="switch-row"><span><i class="swatch low"></i> Reported lower-risk</span><input type="checkbox" id="filter-low"/></label>
-        <label class="switch-row"><span><i class="swatch unknown"></i> Unclassified</span><input type="checkbox" id="filter-unknown"/></label>
-        <label class="switch-row"><span><span aria-hidden="true">🐊</span> Crocodile warnings</span><input type="checkbox" id="filter-croc" checked/></label>
-        <div class="basemap-divider"></div>
-        <div class="basemap-heading">Navigation landmarks</div>
-        <button class="nearby-load-btn" id="load-nearby-places" type="button">Show nearby restaurants &amp; landmarks</button>
-        <p class="poi-help" id="nearby-places-status">Zoom in to a neighbourhood (level 15+), then load nearby places. Labels come from OpenStreetMap, not Google Maps.</p>
-        <p class="popover-foot">Lower-risk does not mean safe for swimming. Risk categories reflect district reports.</p>
-      </section>
-
-      <section class="floating-popover" id="stats-popover" aria-label="National map overview" hidden>
-        <div class="popover-heading"><strong>National overview</strong><button class="quiet-icon" type="button" data-hide-popover aria-label="Close overview"><svg class="icon"><use href="#ic-close"/></svg></button></div>
-        <div class="overview-metrics">
-          <div><strong id="kpi-high">—</strong><span>High-risk records</span></div>
-          <div><strong id="kpi-districts">—</strong><span>Districts reporting</span></div>
-          <div><strong id="kpi-mapped">—</strong><span>Locations mapped</span></div>
-          <div><strong id="kpi-hazards">—</strong><span>Crocodile warnings</span></div>
+        <div class="quick">
+          <button id="near"><svg class="icon"><use href="#ic-target"/></svg><span data-t="near"></span></button>
+          <button id="layers"><svg class="icon"><use href="#ic-layers"/></svg><span data-t="layers"></span></button>
+          <button id="insights"><svg class="icon"><use href="#ic-chart"/></svg><span data-t="insights"></span></button>
         </div>
-        <p class="popover-foot">Counts reflect reported entries in the published dataset, not drowning mortality rates.</p>
-      </section>
-
-      <div class="map-side-actions">
-        <button class="map-round-action" type="button" id="reset-view" aria-label="Show all of Sri Lanka" title="Reset national view"><svg class="icon"><use href="#ic-reset"/></svg></button>
-        <button class="map-round-action" type="button" id="locate-me" aria-label="Find my location" title="Find my location"><svg class="icon"><use href="#ic-target"/></svg></button>
       </div>
-
-      <div class="map-location-label"><span class="location-label-dot"></span><span id="view-label">SRI LANKA · NATIONAL MAP</span></div>
-
-      <div class="map-bottom-tools">
-        <div class="map-legend"><span class="legend-item"><i class="swatch high"></i> High-risk</span><span class="legend-item"><i class="swatch low"></i> Lower-risk (optional)</span></div>
-        <button class="report-fab" type="button" data-start-report><svg class="icon"><use href="#ic-plus"/></svg><span>Report a risk location</span></button>
+      <div id="status" role="status" hidden></div>
+      <button id="here" hidden><svg class="icon"><use href="#ic-search"/></svg><span data-t="here"></span></button>
+      <div id="scope" hidden></div>
+      <div class="side">
+        <button id="focus" data-label="focus"><svg class="icon"><use href="#ic-expand"/></svg></button>
+        <button id="reset" data-label="reset"><svg class="icon"><use href="#ic-reset"/></svg></button>
+        <button id="zoom" data-label="zoom">+</button>
+        <button id="zoomOut" data-label="zoomOut">−</button>
       </div>
-
-      <div class="data-footnote"><span id="data-refreshed">Loading data…</span><span class="dot-separator">·</span><span>Risk locations are reported, not independently safety-certified</span></div>
-
-      <div class="drawer-scrim" id="drawer-scrim" hidden></div>
-      <aside class="info-panel" id="info-panel" aria-label="Location explorer" aria-hidden="true">
-        <div class="drawer-handle" aria-hidden="true"></div>
-        <div class="panel-head">
-          <div><span class="panel-eyebrow">NATIONAL WATER SAFETY</span><h2 id="panel-title">Explore risk areas</h2></div>
-          <button class="quiet-icon" type="button" id="close-panel" aria-label="Close panel"><svg class="icon"><use href="#ic-close"/></svg></button>
+      <div class="bottom-tools">
+        <button id="legend" data-label="legend"></button>
+        <button id="report" class="primary"><svg class="icon"><use href="#ic-plus"/></svg><span data-t="report"></span></button>
+      </div>
+      <aside id="drawer" aria-labelledby="panelTitle" hidden>
+        <button id="handle" data-label="resize"></button>
+        <div class="drawer-head">
+          <button data-action="back" id="back" data-label="back"><svg class="icon"><use href="#ic-back"/></svg></button>
+          <h2 id="panelTitle"></h2>
+          <button id="close" data-label="close"><svg class="icon"><use href="#ic-close"/></svg></button>
         </div>
-        <div class="panel-scroll">
-          <section id="pane-browse">
-            <div class="selected-district-note" id="district-summary-note">Explore reported locations across Sri Lanka.</div>
-            <div class="mini-stats"><div><strong id="district-high">—</strong><small>High-risk</small></div><div><strong id="district-low">—</strong><small>Lower-risk</small></div><div><strong id="district-mapped">—</strong><small>Mapped</small></div></div>
-            <label class="field-label" for="district-select">Select a district</label>
-            <select id="district-select" class="select-control" aria-label="Select district"><option value="">All districts · Sri Lanka</option></select>
-            <div class="list-title"><strong>Locations</strong><span id="search-count">—</span></div>
-            <div id="location-results" class="location-results"></div>
-            <button type="button" id="show-more" class="show-more" hidden>Show more locations <svg class="icon"><use href="#ic-chevron"/></svg></button>
-            <p class="small-note">Only locations with coordinates appear as map markers. The list includes submitted entries without coordinates.</p>
-          </section>
-          <section id="pane-detail" hidden>
-            <button type="button" class="text-back" id="back-to-browse"><svg class="icon"><use href="#ic-back"/></svg> Back to locations</button>
-            <div id="location-detail"></div>
-          </section>
-          <section id="pane-about" hidden>
-            <button type="button" class="text-back" id="back-from-about"><svg class="icon"><use href="#ic-back"/></svg> Back to map explorer</button>
-            <div class="about-banner"><img src="./logo.png" alt="Directorate of Non-Communicable Diseases, Ministry of Health banner" loading="lazy"/></div>
-            <h3>About this map</h3>
-            <p>The National Drowning Risk Mapping Dashboard is an initiative of the Injury Prevention &amp; Control Unit, Directorate of Non-Communicable Diseases, Ministry of Health, Sri Lanka.</p>
-            <p>It brings together drowning-risk locations identified in district health submissions to support geographical exploration, water safety awareness, and prevention planning.</p>
-            <h3>Interpreting the map</h3>
-            <p>High- and lower-risk classifications are those reported by the respective districts. A lower-risk designation is <strong>not</strong> a guarantee that swimming is safe. Some map coordinates may represent approximate locations.</p>
-            <p>Some records originate from 2024 or earlier reporting periods. The dashboard reflects available reports and is not a real-time safety alert system.</p>
-            <h3>About public reports</h3>
-            <p>New location suggestions and correction requests should be reviewed by the responsible team before publication. Public submissions do not directly edit the official risk map.</p>
-            <div class="about-meta" id="about-data-meta"></div>
-            <a href="https://ncd.health.gov.lk/" target="_blank" rel="noopener noreferrer" class="external-link">Directorate of NCDs website <svg class="icon"><use href="#ic-arrow"/></svg></a>
-          </section>
-        </div>
+        <div id="content"></div>
       </aside>
-
-      <div class="report-overlay" id="report-overlay" hidden>
-        <div class="report-window" role="dialog" aria-modal="true" aria-labelledby="report-title">
-          <div class="report-head"><div><span class="panel-eyebrow">COMMUNITY CONTRIBUTION</span><h2 id="report-title">Report a risk location</h2></div><button class="quiet-icon" type="button" id="close-report" aria-label="Close report form"><svg class="icon"><use href="#ic-close"/></svg></button></div>
-          <div class="report-body">
-            <p class="report-intro" id="report-intro">Suggest a location that needs review. It won't appear on the official map automatically.</p>
-            <div class="report-grid">
-              <label>Location name <span class="required">*</span><input type="text" id="report-name" maxlength="180" placeholder="River, beach, tank or bathing location"/></label>
-              <label>District <span class="required">*</span><select id="report-district"><option value="">Choose district</option></select></label>
-            </div>
-            <div class="report-grid">
-              <label>Water body type<select id="report-waterbody"><option value="">Not specified</option><option>River</option><option>Reservoir / Tank</option><option>Beach / Sea</option><option>Canal</option><option>Lake</option><option>Well</option><option>Other</option></select></label>
-              <label>Report type<select id="report-type"><option value="New location">New risk location</option><option value="Correction">Correction to an existing location</option></select></label>
-            </div>
-            <label class="report-full">Why should this place be reviewed? <span class="required">*</span><textarea id="report-description" maxlength="1200" rows="3" placeholder="Describe the hazard, known incidents, or the correction needed…"></textarea></label>
-            <div class="pin-capture-box">
-              <div><strong>Map coordinates</strong><p id="report-coordinates">No pin selected. Use the map to choose the location.</p></div>
-              <div class="pin-buttons"><button type="button" class="outline-btn" id="choose-map-point"><svg class="icon"><use href="#ic-pin"/></svg> Place pin</button><button type="button" class="outline-btn" id="report-use-location"><svg class="icon"><use href="#ic-target"/></svg> Use GPS</button></div>
-            </div>
-            <div class="report-note" id="report-form-note">The reporting form will be connected after its review destination is configured. For now, you can copy a report draft.</div>
-          </div>
-          <div class="report-footer"><button type="button" class="outline-btn" id="copy-report"><svg class="icon"><use href="#ic-copy"/></svg> Copy details</button><button type="button" class="primary-btn" id="submit-report">Continue to reporting form <svg class="icon"><use href="#ic-arrow"/></svg></button></div>
-        </div>
+      <div id="pickbar" hidden><strong data-t="pick"></strong>
+        <button id="pick-style" data-t="road"></button><button id="landmarks" data-t="nearby"></button>
+        <button id="google">Google Maps ↗</button><button id="cancel" data-t="cancel"></button>
       </div>
-      <div class="map-pick-notice" id="map-pick-notice" hidden><span>Find a village or landmark, zoom in, then tap the exact water body. Use nearby places or Google Maps for reference.</span><div class="pick-actions"><button type="button" id="pick-map-style">Road view</button><button type="button" id="pick-nearby-places">Nearby places</button><button type="button" id="pick-open-google-maps">Google Maps</button><button type="button" id="cancel-picking">Cancel</button></div></div>
-      <div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+      <div id="toast" role="status" hidden></div>
     </main>
+    <footer><svg class="icon"><use href="#ic-shield"/></svg><span data-t="cautionLong"></span><span id="stamp"></span></footer>
+    <dialog id="reporting" aria-labelledby="formTitle">
+      <form id="form">
+        <div class="drawer-head"><h2 id="formTitle"></h2><button type="button" id="cancelReport" data-label="close"><svg class="icon"><use href="#ic-close"/></svg></button></div>
+        <div class="fields">
+          <p data-t="reportInfo"></p>
+          <label><span data-t="name"></span> *<input required id="rname" maxlength="180"></label>
+          <div class="pair">
+            <label><span data-t="district"></span> *<select required id="rdistrict"></select></label>
+            <label><span data-t="water"></span><select id="rwater"></select></label>
+          </div>
+          <label><span data-t="reportType"></span><select id="rtype"><option value="New location" data-t="new"></option><option value="Correction" data-t="correction"></option></select></label>
+          <label><span data-t="reason"></span> *<textarea required id="rnotes" rows="3" maxlength="1200"></textarea></label>
+          <div class="note"><div data-t="coords"></div><strong id="rcoords"></strong>
+            <div class="pair"><button type="button" class="outline" id="rpin" data-t="pin"></button><button type="button" class="outline" id="rgps" data-t="gps"></button></div>
+          </div>
+          <p id="formStatus" role="status"></p>
+          <div class="pair"><button class="outline" id="copyDraft" type="button" data-t="draft"></button><button class="primary" id="send" type="submit" data-t="continue"></button></div>
+        </div>
+      </form>
+    </dialog>
   </div>
+  <noscript>This map requires JavaScript. Sri Lanka emergency ambulance 1990. Police 119.</noscript>
 </body>
 </html>

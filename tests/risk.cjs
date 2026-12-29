@@ -1,0 +1,44 @@
+// Run with node tests/risk.cjs. No network, production reports, or geocoding requests.
+const assert=require('node:assert/strict');
+const fs=require('node:fs'),path=require('node:path');
+global.window=global;
+require('../districts.js');require('../risk.js');require('../language.js');
+const qr=require('../vendor/qrcode.js');
+const data=file=>JSON.parse(fs.readFileSync(path.join(__dirname,'../data',file),'utf8'));
+const geo=data('districts.geojson'), areas=Risk.polygons(geo), aliases=data('search.json');
+assert.equal(new Set(geo.features.map(f=>f.properties.name)).size,25);
+assert(geo.features.every(f=>SRI_LANKA_DISTRICTS.some(d=>d.name===f.properties.name)));
+assert(Object.values(WATER_TEXT).every(row=>row.length===3&&row.every(Boolean)));
+const words=Risk.dictionary(data('translations.json'));
+for(const q of ['Ambepussa','අඹේපුස්ස','அம்பேபுசா','Ambepusa','අඹේපුස්ස පාලම']){
+  assert(Risk.terms(q,words)(Risk.sound('Ambepussa Bridge')),q);
+}
+const raw=Risk.parseCSV('\uFEFFid,locationName,district,latitude,longitude\r\n1,"Test, ""Water""\nsite",Colombo,6.92,79.86\r\n');
+assert.equal(raw[0].locationName,'Test, "Water"\nsite');
+const row={...raw[0],riskLevel:'high','Geocoding Status':'VERIFY PIN'};
+const prep=rows=>Risk.prepare(rows,aliases,areas);
+const [point]=prep([row]);
+assert.equal(point.quality,'approx');
+assert.equal(prep([{...row,latitude:''}])[0].quality,'review');
+const verified={...row,verificationStatus:'verified',verifiedOn:'2025-03-01'};
+assert.equal(prep([verified])[0].quality,'verified');
+assert.equal(prep([{...verified,verifiedOn:'2025-02-31'}])[0].quality,'approx');
+assert.equal(prep([{...verified,verifiedOn:'2999-03-01'}])[0].quality,'approx');
+assert.equal(prep([{...verified,verificationStatus:'not verified'}])[0].quality,'approx');
+const [mismatch]=prep([{...verified,id:'MATARA-009-1',district:'Matara',latitude:7.582121,longitude:80.035329}]);
+assert.equal(mismatch.reason,'mismatch');
+assert.equal(mismatch.lat,null);assert.equal(mismatch.key,'');
+const [hidden]=Risk.prepare([verified],aliases,[]);
+assert.equal(hidden.quality,'review');
+assert.equal(hidden.lng,null);
+const two=prep([verified,{...verified,locationName:'Different place'}]);
+assert(two.every(r=>r.quality==='approx'&&r.shared));
+assert.notEqual(two[0].slug,two[1].slug);
+assert.equal(prep([row,row])[0].slug,'');
+const pile=prep(Array.from({length:5},(_,i)=>({...row,id:String(i)})));
+assert(pile.every(r=>r.reason==='shared'&&r.lat===null));
+assert(Math.abs(Risk.distance({lat:7,lng:80},{lat:7.01,lng:80})-1.112)<.01);
+const test=qr(0,'M');
+test.addData('https://example.org/#report=TEST-001');test.make();
+assert(test.createSvgTag(8,32).includes('<svg'));
+console.log('Passed language, search, CSV, district, accuracy, duplicate, distance and QR tests.');
