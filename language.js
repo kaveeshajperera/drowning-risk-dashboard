@@ -9,6 +9,7 @@ safety|Safety|ආරක්ෂාව|பாதுகாப்பு
 help|Emergency|හදිසි උපකාර|அவசரம்
 safeTitle|Water safety & emergency help|ජල ආරක්ෂාව සහ හදිසි උපකාර|நீர்ப் பாதுகாப்பும் அவசர உதவியும்
 search|Search a town, village or water body|නගරයක්, ගමක් හෝ ජලාශයක් සොයන්න|ஊர், கிராமம் அல்லது நீர்நிலையைத் தேடுக
+searchHint|Search a place or water body|ස්ථානයක් හෝ ජලාශයක් සොයන්න|ஊர் அல்லது நீர்நிலை
 find|Search|සොයන්න|தேடுக
 browse|Explore reports|වාර්තා සොයන්න|அறிக்கைகள்
 clear|Clear|මකන්න|நீக்குக

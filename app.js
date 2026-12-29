@@ -44,7 +44,7 @@
     document.querySelectorAll('[data-label]').forEach(el=>{
       const label=t(el.dataset.label); el.title=label;el.setAttribute('aria-label',label);
     });
-    $('query').placeholder=t('search');
+    $('query').placeholder=t('searchHint');
     $('rdistrict').innerHTML=districtOpts($('rdistrict').value,'—');
     $('rwater').innerHTML=opt('',t('other'),'')+Object.entries({
       River:'river','Reservoir / Tank':'tank','Beach / Sea':'sea',Canal:'canal',Lake:'tank',Well:'well',Other:'other'
@@ -164,9 +164,10 @@
   function fit(bounds,maxZoom=14) {
     if(!s.map)return;
     const side=s.pane&&!mobile()?Math.min(430,innerWidth*.41):0;
-    s.map.fitBounds(bounds,{animate:false,paddingTopLeft:[side+20,mobile()?115:80],paddingBottomRight:[45,70],maxZoom});
+    const top=s.focus?24:mobile()&&!(innerWidth>=520&&innerHeight<=440)?115:80;
+    s.map.fitBounds(bounds,{animate:false,paddingTopLeft:[side+20,top],paddingBottomRight:[45,s.focus?30:70],maxZoom});
   }
-  function nationalView(){fit([[5.89,79.52],[9.89,81.89]],10)}
+  function nationalView(){fit([[5.89,79.52],[9.89,81.89]],10);s.national=true}
   function initMap() {
     if(!L){$('risk-map').textContent=t('mapFail');return}
     s.map=L.map('risk-map',{zoomControl:false,zoomSnap:.25,minZoom:5,maxZoom:18,preferCanvas:true,
@@ -179,6 +180,7 @@
     s.map.createPane('landmarks').style.zIndex=500;
     s.map.attributionControl.setPrefix('<a href="https://leafletjs.com">Leaflet</a>');
     changeBase('satellite');nationalView();
+    s.map.on('movestart',()=>{s.national=false});
     s.map.on('moveend',()=>{
       if(s.map.getZoom()>=9&&!s.near&&!s.picking&&s.pane!=='detail')$('here').hidden=false;
       else $('here').hidden=true;
@@ -261,6 +263,12 @@
       m.bindTooltip(esc(label)+(warn?' · '+t('croc'):''),{direction:'top',offset:[0,-12]});
     }
     if(s.base!=='satellite')return;
+    // Keep labels inside the visible map and out from underneath the buttons.
+    const view=$('risk-map').getBoundingClientRect();
+    for(const el of document.querySelectorAll('.searchbox,.quick,.side,#legend,#report,#scope,#here,.leaflet-control-attribution')){
+      const r=el.getBoundingClientRect();
+      if(r.width&&r.height)rects.push([r.left-view.left-3,r.top-view.top-3,r.right-view.left+3,r.bottom-view.top+3]);
+    }
     const candidates=s.towns.filter(p=>bounds.contains(latlng(p))&&(z>=9||prominentTownNames.has(p.name)))
       .sort((a,b)=>+prominentTownNames.has(b.name)- +prominentTownNames.has(a.name));
     let n=0;
@@ -271,6 +279,7 @@
       for(const [dx,dy] of [[0,0],[0,-24],[0,24],[width+15,0],[-width-15,0]].slice(0,major?5:1)){
         const x=xy.x+dx,y=xy.y+dy;
         const b=[x-width,y-11,x+width,y+11];
+        if(b[0]<2||b[1]<2||b[2]>view.width-2||b[3]>view.height-2)continue;
         if(rects.some(a=>a[0]<b[2]&&a[2]>b[0]&&a[1]<b[3]&&a[3]>b[1]))continue;
         spot=[dx,dy];rects.push(b);break;
       }
@@ -662,7 +671,12 @@
     $('formStatus').textContent=t('submitNote');
   }
   function resizeMap(){
-    requestAnimationFrame(()=>{s.map?.invalidateSize({animate:false});draw()});
+    requestAnimationFrame(()=>{
+      const refit=s.national&&!s.pane&&!s.picking;
+      s.map?.invalidateSize({animate:false});
+      if(refit)nationalView();
+      draw();
+    });
   }
   function focus(active){
     s.focus=active;$('site').classList.toggle('focus',active);
